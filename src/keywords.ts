@@ -17,8 +17,12 @@ export interface KeywordOptions {
   locale?: Locale;
   /** How many rival domains get a full teardown (0 = SERP only). Default 5. */
   top?: number;
-  /** Apify run budget for the SERP lookups (one run per keyword). Default 30. */
+  /** Apify run budget for the SERP lookups (one run per keyword). At least the number of keywords. */
   maxSerpRuns?: number;
+  /** Merchant domains to look up in Ads Transparency (one Apify run each). Default 12, 0 = skip. */
+  merchantAds?: number;
+  /** Results pages read in parallel. Default 3. */
+  concurrency?: number;
   /** REM credit budget per rival teardown. */
   maxCredits?: number;
   log?: (msg: string) => void;
@@ -68,12 +72,33 @@ export interface RivalTeardown {
   unknowns: { channel: string; reason: string }[];
 }
 
+/** Advertiser accounts running Google ads that point at a merchant's domain (Ads Transparency). */
+export interface MerchantAds {
+  domain: string;
+  /** Ads from the merchant's own account(s). */
+  ownAds: number;
+  totalAds: number;
+  /** Everyone else: direct-linking affiliates, agencies and resellers. */
+  others: {
+    name: string;
+    country?: string;
+    ads: number;
+    longestDays: number;
+    sample: { headline?: string; description?: string; days?: number; format?: string; url?: string }[];
+  }[];
+  error?: string;
+}
+
 export interface KeywordReport {
   generatedAt: string;
   locale: Locale;
   keywords: Serp[];
   rivals: Rival[];
   copyPatterns: { tag: string; ads: number; share: number }[];
+  /** Who advertises on each merchant's domain, from Google Ads Transparency. */
+  merchantAds: MerchantAds[];
+  /** What the other advertisers' ad text promises (only ads whose text Google exposes). */
+  merchantCopyPatterns: { tag: string; ads: number; share: number }[];
   longestRunning: { domain: string; advertiser?: string; days: number; headline?: string; url?: string }[];
   notes: string[];
 }
@@ -128,7 +153,18 @@ export function parseKeywordLines(text: string): KeywordInput[] {
   return out;
 }
 
+/** "help.namshi.com" → "namshi.com", "en-sa.crocsgulf.com" → "crocsgulf.com". */
+export function apexOf(domain: string): string {
+  const parts = domain.split(".");
+  const second = parts.length > 2 && /^(co|com|org|net|gov|edu)$/.test(parts[parts.length - 2]!);
+  return parts.slice(-(second ? 3 : 2)).join(".");
+}
+
+const COUPON_WORDS = /coupon|code|deal|offer|promo|voucher|saving|discount|cashback|kobon|kod|e5smley|wafer|waffer|khasm|كود|كوبون|خصم|عروض/i;
+
 export function classifyDomain(domain: string, offers: string[]): Role {
+  // A coupon site that carries the brand name ("couponnoon.com") is an affiliate, not the merchant.
+  if (COUPON_WORDS.test(domain)) return "coupon_affiliate";
   const label = norm(labelOf(domain));
   if (offers.some(o => o.length >= 3 && (label === o || label.includes(o) || o.includes(label)) && label.length >= 3)) return "merchant";
   return "coupon_affiliate";
@@ -186,27 +222,101 @@ function summarize(bundle: EvidenceBundle, runId: string): RivalTeardown {
   };
 }
 
+function tallyTags(tagSets: string[][]): { tag: string; ads: number; share: number }[] {
+  const counts = new Map<string, number>();
+  for (const tags of tagSets) for (const t of tags) counts.set(t, (counts.get(t) ?? 0) + 1);
+  return [...counts.entries()].map(([tag, n]) => ({ tag, ads: n, share: tagSets.length ? Math.round((n / tagSets.length) * 100) / 100 : 0 })).sort((a, b) => b.ads - a.ads);
+}
+
+/** Merchant domains seen in the results, most visible first, one per brand label. */
+export function merchantDomains(rivals: Rival[], max: number): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const r of rivals) {
+    if (r.role !== "merchant") continue;
+    const label = norm(labelOf(r.domain));
+    if (seen.has(label)) continue;
+    seen.add(label);
+    out.push(apexOf(r.domain));
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+async function collectMerchantAds(provider: ApifyProvider, rivals: Rival[], max: number, log: (m: string) => void): Promise<MerchantAds[]> {
+  const out: MerchantAds[] = [];
+  const domains = merchantDomains(rivals, max);
+  for (const [i, domain] of domains.entries()) {
+    log(`→ Google ads pointing at ${domain} ${i + 1}/${domains.length}`);
+    try {
+      const res = await provider.get<{ ads: any[] }>("/v1/google/company/ads", { domain });
+      out.push(groupAdvertisers(domain, res?.ads ?? []));
+    } catch (err) {
+      out.push({ domain, ownAds: 0, totalAds: 0, others: [], error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return out;
+}
+
+export function groupAdvertisers(domain: string, ads: any[]): MerchantAds {
+  const label = norm(labelOf(domain));
+  const isOwn = (name: string) => {
+    const n = norm(name);
+    return n.length >= 3 && label.length >= 3 && (n.includes(label) || label.includes(n));
+  };
+  const by = new Map<string, MerchantAds["others"][number]>();
+  let own = 0;
+  for (const a of ads) {
+    const name = String(a.advertiserName ?? "unknown");
+    if (isOwn(name)) {
+      own++;
+      continue;
+    }
+    let o = by.get(name);
+    if (!o) by.set(name, (o = { name, country: a.advertiserCountry, ads: 0, longestDays: 0, sample: [] }));
+    o.ads++;
+    o.longestDays = Math.max(o.longestDays, Number(a.shownForDays ?? 0));
+    if (o.sample.length < 3) o.sample.push({ headline: a.headline, description: a.description, days: a.shownForDays, format: a.format, url: a.adUrl });
+  }
+  return { domain, ownAds: own, totalAds: ads.length, others: [...by.values()].sort((a, b) => b.longestDays - a.longestDays || b.ads - a.ads) };
+}
+
 export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptions = {}): Promise<{ report: KeywordReport; bundles: Map<string, EvidenceBundle> }> {
   const log = opts.log ?? (() => {});
   const token = apifyTokenFromEnv();
   if (!token) throw new Error("Keyword mode needs APIFY_TOKEN (live Google results with their paid ads come from Apify's Google Search scraper).");
   if (!inputs.length) throw new Error("No keywords given.");
   const locale: Locale = { country: opts.locale?.country ?? process.env.REM_COUNTRY, language: opts.locale?.language ?? process.env.REM_LANGUAGE };
-  const provider = new ApifyProvider(new ApifyClient(token, opts.maxSerpRuns ?? 30), null, locale);
+  // One Apify run per keyword unless told otherwise; the budget always covers the whole list.
+  const provider = new ApifyProvider(new ApifyClient(token, Math.max(opts.maxSerpRuns ?? 30, inputs.length)), null, locale);
 
-  const serps: Serp[] = [];
+  const serps: Serp[] = new Array(inputs.length);
   const notes: string[] = [];
-  for (const [i, k] of inputs.entries()) {
-    log(`→ Google results ${i + 1}/${inputs.length}: ${k.keyword}${locale.country ? ` [${locale.country}${locale.language ? `/${locale.language}` : ""}]` : ""}`);
-    try {
-      serps.push(await provider.serp(k.keyword));
-    } catch (err) {
-      notes.push(`Could not read the results page for "${k.keyword}": ${err instanceof Error ? err.message : err}`);
+  const concurrency = Math.max(1, opts.concurrency ?? 3);
+  let next = 0;
+  let done = 0;
+  const worker = async () => {
+    while (next < inputs.length) {
+      const i = next++;
+      const k = inputs[i]!;
+      try {
+        serps[i] = await provider.serp(k.keyword);
+        log(`✓ ${++done}/${inputs.length} ${k.keyword}: ${serps[i]!.ads.length} ads, ${serps[i]!.organic.length} organic`);
+      } catch (err) {
+        done++;
+        notes.push(`Could not read the results page for "${k.keyword}": ${err instanceof Error ? err.message : err}`);
+        log(`! ${done}/${inputs.length} ${k.keyword}: failed`);
+      }
     }
-  }
-  if (!serps.some(s => s.ads.length)) notes.push("No paid ads appeared on any results page. Google shows ads inconsistently to scrapers, so absence is not proof nobody bids on these keywords. Re-run at another time or add a country (--country).");
+  };
+  log(`→ reading Google results for ${inputs.length} keywords${locale.country ? ` [${locale.country}${locale.language ? `/${locale.language}` : ""}]` : ""}, ${concurrency} at a time`);
+  await Promise.all(Array.from({ length: Math.min(concurrency, inputs.length) }, worker));
+  serps.splice(0, serps.length, ...serps.filter(Boolean));
+  if (!serps.some(s => s.ads.length)) notes.push("No paid ads appeared on any results page. Google rarely serves ads to scrapers, so this is not proof nobody bids. The Ads Transparency section below (advertisers pointing at each merchant's domain) is the more reliable view of who pays for these keywords.");
 
   const rivals = buildRivals(serps, inputs);
+  const merchantAds = await collectMerchantAds(provider, rivals, opts.merchantAds ?? 12, log);
+  const merchantCopyPatterns = tallyTags(merchantAds.flatMap(m => m.others.flatMap(o => o.sample)).filter(a => a.headline || a.description).map(a => tagList(tagCopy(`${a.headline ?? ""} ${a.description ?? ""}`))));
   const bundles = new Map<string, EvidenceBundle>();
   const top = opts.top ?? 5;
   const targets = rivals.filter(r => r.role !== "merchant").slice(0, top);
@@ -227,7 +337,7 @@ export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptio
     .sort((a, b) => b.days - a.days)
     .slice(0, 10);
 
-  return { report: { generatedAt: new Date().toISOString(), locale, keywords: serps, rivals, copyPatterns: copyPatterns(rivals), longestRunning, notes }, bundles };
+  return { report: { generatedAt: new Date().toISOString(), locale, keywords: serps, rivals, copyPatterns: copyPatterns(rivals), merchantAds, merchantCopyPatterns, longestRunning, notes }, bundles };
 }
 
 export function renderKeywordReport(r: KeywordReport): string {
@@ -252,6 +362,19 @@ export function renderKeywordReport(r: KeywordReport): string {
   if (r.longestRunning.length) {
     L.push("", "## Longest-running Google ads (the closest public proxy for \"it converts\")", "", "| Days | Domain | Advertiser | Headline |", "|---|---|---|---|");
     for (const a of r.longestRunning) L.push(`| ${a.days} | ${a.domain} | ${a.advertiser ?? "-"} | ${a.headline ?? "-"} |`);
+  }
+
+  if (r.merchantAds.length) {
+    L.push("", "## Who advertises on each merchant's domain (Google Ads Transparency)", "", "Advertiser accounts other than the merchant's own are direct-linking affiliates, agencies or resellers. Days = how long their longest ad has run.", "");
+    for (const m of r.merchantAds) {
+      L.push(`### ${m.domain}`, m.error ? `Not read: ${m.error}` : `${m.totalAds} ads sampled, ${m.ownAds} from the merchant itself, ${m.others.length} other advertisers`);
+      if (m.others.length) {
+        L.push("", "| Advertiser | Country | Ads | Longest (days) | Example copy |", "|---|---|---|---|---|");
+        for (const o of m.others.slice(0, 8)) L.push(`| ${o.name} | ${o.country ?? "-"} | ${o.ads} | ${o.longestDays || "-"} | ${(o.sample.find(x => x.headline)?.headline ?? "-").replace(/\|/g, "/")} |`);
+      }
+      L.push("");
+    }
+    if (r.merchantCopyPatterns.length) L.push("What their ad text promises:", "", ...r.merchantCopyPatterns.map(p => `- ${p.tag}: ${p.ads} ads (${Math.round(p.share * 100)}%)`), "");
   }
 
   L.push("", "## Live ad copy seen on the results pages", "");

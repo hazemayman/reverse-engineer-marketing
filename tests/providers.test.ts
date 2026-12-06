@@ -116,3 +116,19 @@ describe("analyzeKeywords (network mocked)", () => {
     delete process.env.APIFY_TOKEN;
   });
 });
+
+describe("merchant ads grouping", () => {
+  it("separates the merchant's own account from other advertisers", async () => {
+    const { groupAdvertisers, merchantDomains, classifyDomain } = await import("../src/keywords.js");
+    const g = groupAdvertisers("noon.com", [
+      { advertiserName: "NOON E COMMERCE LLC", shownForDays: 40 },
+      { advertiserName: "Coupon Co", advertiserCountry: "SA", shownForDays: 120, headline: "كود خصم نون 20%", format: "TEXT" },
+      { advertiserName: "Coupon Co", shownForDays: 30 },
+    ]);
+    expect(g.ownAds).toBe(1);
+    expect(g.others).toHaveLength(1);
+    expect(g.others[0]).toMatchObject({ name: "Coupon Co", ads: 2, longestDays: 120, country: "SA" });
+    expect(classifyDomain("couponnoon.com", ["noon"])).toBe("coupon_affiliate");
+    expect(merchantDomains([{ domain: "noon.com", role: "merchant" } as any, { domain: "ar.noon.com", role: "merchant" } as any, { domain: "x.com", role: "coupon_affiliate" } as any], 5)).toEqual(["noon.com"]);
+  });
+});
