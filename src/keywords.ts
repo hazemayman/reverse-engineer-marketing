@@ -4,6 +4,7 @@
 // send the click to a coupon or landing page, earn a commission per order.
 import { ApifyClient, apifyTokenFromEnv } from "./providers/apify.js";
 import { ApifyProvider, type Serp } from "./providers/apify-provider.js";
+import { SerpApiClient, serpApiKeyFromEnv } from "./providers/serpapi.js";
 import { reverseEngineer, type EvidenceBundle } from "./index.js";
 import type { Locale } from "./providers/types.js";
 
@@ -290,8 +291,13 @@ export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptio
   // One Apify run per keyword unless told otherwise; the budget always covers the whole list.
   const provider = new ApifyProvider(new ApifyClient(token, Math.max(opts.maxSerpRuns ?? 30, inputs.length)), null, locale);
 
-  const serps: Serp[] = new Array(inputs.length);
   const notes: string[] = [];
+  // SerpApi shows the paid ads on the page; Apify's Google scraper never does. Prefer it when a key exists.
+  const serpApiKey = serpApiKeyFromEnv();
+  const serpApi = serpApiKey ? new SerpApiClient(serpApiKey, Math.max(opts.maxSerpRuns ?? 30, inputs.length)) : null;
+  const readSerp = (keyword: string) => (serpApi ? serpApi.serp(keyword, locale) : provider.serp(keyword));
+  if (!serpApi) notes.push("SERPAPI_API_KEY is not set: results pages come from Apify, which does not return paid ads. Add a SerpApi key to see who bids on each keyword.");
+  const serps: Serp[] = new Array(inputs.length);
   const concurrency = Math.max(1, opts.concurrency ?? 3);
   let next = 0;
   let done = 0;
@@ -300,7 +306,7 @@ export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptio
       const i = next++;
       const k = inputs[i]!;
       try {
-        serps[i] = await provider.serp(k.keyword);
+        serps[i] = await readSerp(k.keyword);
         log(`✓ ${++done}/${inputs.length} ${k.keyword}: ${serps[i]!.ads.length} ads, ${serps[i]!.organic.length} organic`);
       } catch (err) {
         done++;

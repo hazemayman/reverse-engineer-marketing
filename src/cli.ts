@@ -160,6 +160,7 @@ function doctor(): number {
   const sc = Boolean(process.env.SCRAPECREATORS_API_KEY || process.env.SCRAPE_CREATORS_API_KEY);
   const ap = Boolean(process.env.APIFY_TOKEN || process.env.APIFY_API_TOKEN);
   const sp = Boolean(process.env.SERPER_API_KEY);
+  const sa = Boolean(process.env.SERPAPI_API_KEY || process.env.SERPAPI_KEY);
   const ai = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
   const row = (ok: boolean, name: string, what: string) => console.log(`${ok ? "✓" : "·"} ${name.padEnd(24)} ${what}`);
   console.log(`reverse-engineer-marketing v${VERSION} · node ${process.version}\n`);
@@ -167,6 +168,7 @@ function doctor(): number {
   row(sc, "SCRAPECREATORS_API_KEY", sc ? "Meta/Google/LinkedIn ad libraries, TikTok/IG/YouTube/X/LinkedIn stats, founders, Reddit, Product Hunt" : "not set — paid/social/founders become manual-check links (https://scrapecreators.com)");
   row(ap, "APIFY_TOKEN", ap ? "Google Ads Transparency (ads by domain), live Google results with paid ads (rem keywords)" : "not set: used instead of Scrape Creators; unlocks keyword mode");
   row(sp, "SERPER_API_KEY", sp ? "cheap Google lookups for the Apify provider" : "not set: optional");
+  row(sa, "SERPAPI_API_KEY", sa ? "live Google results WITH paid ads per country (rem keywords)" : "not set: keyword mode cannot see who bids on a keyword");
   row(ai, "ANTHROPIC_API_KEY", ai ? `written strategy report (${process.env.REM_MODEL ?? "claude-opus-5"})` : "not set — CLI writes the evidence report; via MCP your agent writes the strategy");
   return 0;
 }

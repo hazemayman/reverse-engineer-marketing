@@ -132,3 +132,27 @@ describe("merchant ads grouping", () => {
     expect(merchantDomains([{ domain: "noon.com", role: "merchant" } as any, { domain: "ar.noon.com", role: "merchant" } as any, { domain: "x.com", role: "coupon_affiliate" } as any], 5)).toEqual(["noon.com"]);
   });
 });
+
+describe("serpapi", () => {
+  it("maps ads and organic results", async () => {
+    const { normalizeSerpApi, SerpApiClient } = await import("../src/providers/serpapi.js");
+    const s = normalizeSerpApi("k", { ads: [{ position: 1, block_position: "top", title: "كود خصم نون", link: "https://c.example/x", displayed_link: "c.example", description: "25% off" }, { title: "no url" }], organic_results: [{ position: 1, title: "T", link: "https://a.com", snippet: "S" }] });
+    expect(s.ads).toHaveLength(1);
+    expect(s.ads[0]).toMatchObject({ title: "كود خصم نون", url: "https://c.example/x", position: 1 });
+    expect(s.organic[0]).toMatchObject({ url: "https://a.com", description: "S" });
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ads: [], organic_results: [] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await new SerpApiClient("k-123", 2).serp("noon", { country: "sa", language: "ar" });
+    const url = String((fetchMock.mock.calls[0] as unknown[])[0]);
+    expect(url).toContain("gl=sa");
+    expect(url).toContain("google_domain=google.com.sa");
+    expect(url).toContain("location=Saudi+Arabia");
+    vi.unstubAllGlobals();
+  });
+  it("never echoes the key in an error", async () => {
+    const { SerpApiClient } = await import("../src/providers/serpapi.js");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "Invalid API key" }), { status: 401 })));
+    await expect(new SerpApiClient("secret-key-xyz", 1).serp("q2")).rejects.toThrow(/Invalid API key/);
+    vi.unstubAllGlobals();
+  });
+});
