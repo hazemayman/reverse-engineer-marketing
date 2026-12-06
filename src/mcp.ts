@@ -33,13 +33,15 @@ export function createServer(): McpServer {
         country: z.string().length(2).optional().describe("Searcher country, ISO alpha-2 (SA, AE, EG, KW…)"),
         language: z.string().min(2).max(5).optional().describe("Result language (ar, en…)"),
         top: z.number().int().min(0).max(10).optional().describe("Rivals to tear down (default 5, 0 = results pages only)"),
+        meta_ads: z.number().int().min(0).max(30).optional().describe("Also read this many live Meta (Facebook/Instagram) ads for the first keyword of each offer: formats, hooks, video/image links, landing pages, running days. Billed per ad (about 0.006 USD). Default 0 = off."),
+        creatives: z.number().int().min(0).max(30).optional().describe("With meta_ads: how many ad preview images Claude labels (creative style, AI signs, hook). Needs ANTHROPIC_API_KEY. Default 12."),
       },
     },
-    async ({ keywords, offers, country, language, top }) => {
+    async ({ keywords, offers, country, language, top, meta_ads, creatives }) => {
       const { analyzeKeywords, renderKeywordReport } = await import("./keywords.js");
       const { report, bundles } = await analyzeKeywords(
         keywords.map((keyword, i) => ({ keyword, offer: offers?.[i] })),
-        { locale: { country: country?.toUpperCase(), language: language?.toLowerCase() }, top },
+        { locale: { country: country?.toUpperCase(), language: language?.toLowerCase() }, top, meta: meta_ads, creatives },
       );
       for (const bundle of bundles.values()) await saveRun(bundle);
       return text(`${renderKeywordReport(report)}\n\nRival teardowns were saved as runs (run ids are the domains' latest runs); call get_evidence with a run_id for details.`);

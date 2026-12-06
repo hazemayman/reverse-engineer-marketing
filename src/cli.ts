@@ -43,6 +43,11 @@ Options
   --language <ll>           keywords: result language, e.g. ar, en (also REM_LANGUAGE)
   --top <n>                 keywords: rivals to tear down (default 5, 0 = results pages only)
   --file <path>             keywords: one keyword per line ("offer :: keyword" to name the merchant)
+  --merchant-ads <n>        keywords: merchant domains looked up in Google Ads Transparency (default 12, 0 = skip)
+  --meta <n>                keywords: also read <n> live Meta (Facebook/Instagram) ads per offer's first keyword
+                            (about 0.006 USD per ad; videos, images, hooks, landing pages, running days)
+  --meta-keywords <n>       keywords: how many offers get the Meta search (default 12)
+  --creatives <n>           keywords: ads whose preview image Claude labels (style, AI signs; needs ANTHROPIC_API_KEY, default 12, 0 = off)
   --client <list>           setup: claude_code,codex (default: all detected)
   --dry-run / --yes         setup: only show the plan / apply without asking
   --no-open                 don't open the browser for rem web
@@ -137,6 +142,10 @@ async function keywords(args: Args): Promise<number> {
     const { report, bundles } = await analyzeKeywords(inputs, {
       locale,
       top: args.top !== undefined ? Number(args.top) : undefined,
+      merchantAds: args["merchant-ads"] !== undefined ? Number(args["merchant-ads"]) : undefined,
+      meta: args.meta !== undefined ? Number(args.meta) : undefined,
+      metaKeywords: args["meta-keywords"] !== undefined ? Number(args["meta-keywords"]) : undefined,
+      creatives: args.creatives !== undefined ? Number(args.creatives) : undefined,
       maxCredits: args["max-credits"] ? Number(args["max-credits"]) : undefined,
       log,
     });

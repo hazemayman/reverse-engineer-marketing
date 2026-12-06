@@ -47,14 +47,40 @@ markdown; ask it to turn the findings into ad copy and landing-page briefs for y
 | Ads that point at a rival's domain, with headline, description, days shown | Apify `scrapesage/google-ads-transparency-scraper` | built; same caveat |
 | Ad copy patterns (coupon, % off, verified, year, free shipping, urgency; Arabic + English) | local regexes | built, unit tested |
 | Network / tracker behind the rival's pages | local HTML scan | built; network patterns are name-based and unverified |
-| Meta, TikTok, LinkedIn ads, social, Reddit, founders | ScrapeCreators endpoints in REM | **not mapped to Apify yet**: reported as "not checked" with a manual link |
+| Live Meta (Facebook / Instagram) ads on a keyword: video and image links, hook text, CTA, landing page, days running, Meta's "made with AI" label | Apify `apify/facebook-ads-scraper` (Ad Library), `--meta <n>` | built and run live for Saudi Arabia; about 0.006 USD per ad |
+| Creative style per ad (real person, talking-head avatar, studio shot, screenshot...) and visible AI signs | Claude vision on one preview image per ad, `--creatives <n>` | built, unit tested; needs `ANTHROPIC_API_KEY` (not run live yet); it is a guess from one frame |
+| TikTok, LinkedIn ads, social, Reddit, founders | ScrapeCreators endpoints in REM | **not mapped to Apify yet**: reported as "not checked" with a manual link |
 
 Google shows ads inconsistently to scrapers. An empty ad slot is not proof nobody bids.
 Run the same keyword at different times before drawing conclusions.
 
+## Meta ads, creatives and the "which tool made it" question
+
+```bash
+node dist/cli.js keywords --file offers.local.txt --country SA --language ar --top 0 --merchant-ads 0 --meta 8 --meta-keywords 6 --creatives 12
+```
+
+`--meta 8` reads 8 live Meta ads for the first keyword of each offer (the first `--meta-keywords` offers, fewer if the Apify budget would not cover them; the run stops early under 0.50 USD left). The report gets an advertiser table (ads, live, longest-running days, formats, landing domain, video share), the copy patterns of the Meta ad text, and per ad: hook, CTA, landing page and a link to the Ad Library entry. Direct video and image links are in `keywords.json`.
+
+What can and cannot be known about how an ad was made:
+
+- **Fact**: Meta's own "made with AI" label (`containsDigitalCreatedMedia`) is shown per ad. Only ads whose advertiser disclosed or Meta detected AI carry it, so an empty label proves nothing.
+- **Guess, labelled as one**: with `ANTHROPIC_API_KEY` set, Claude looks at one preview frame per ad (Anthropic fetches the image URL, nothing is downloaded here) and labels the style (real person, talking-head avatar, studio product, lifestyle, screenshot, carousel card) plus visible AI signs, each with a confidence. It cannot name the tool (HeyGen, Higgsfield...) and does not try; a frame has no motion or sound. Model: `REM_VISION_MODEL` (default `claude-haiku-5-5`). Tokens are recorded in the credits ledger.
+- Meta search is fuzzy: an Arabic coupon keyword also returns loosely related ads. Read the advertiser table, not just the count.
+
+## Recipe from your own ad sets
+
+Competitors' targeting and bids are not public. Your own ad sets are the only source of a "what works" recipe for targeting and optimization settings. `scripts/own-data-recipe.py` reads (read-only) your dashboard database and ranks every setting by pooled ROAS (attributed revenue / spend, in USD), per platform: optimization goal, placements, devices, ages, genders, locations, languages, media type, category, network, offer, daily budget and bid, plus the best individual ad sets.
+
+```bash
+<project>/.venv/Scripts/python.exe scripts/own-data-recipe.py --env "<project>/.env" --days 90 --out rem-reports/recipe
+```
+
+It applies the dashboard's own rules so the totals match it: Google accounts that report month-to-date totals are turned into daily values first (otherwise spend is overstated about 7x), spend tax and commission cancellation are on by default (`--raw` turns them off). A setting that goes with a high ROAS is a lead to test, not proof: ad sets differ in offer and market, and the output shows ad-set counts and the share that were profitable so you can see how thin a row is. The output holds business data and lands in the gitignored `rem-reports/`.
+
 ## Costs
 
-`rem credits` shows what REM has spent (Apify runs, Serper credits, SerpApi searches, from a local ledger in the REM config folder) and the balances each vendor reports. Every `rem keywords` run prints the same summary and writes it into `keywords.md`. Cached answers are free and not counted. A keyword run stops early if the Apify monthly limit has under 0.50 USD left.
+`rem credits` shows what REM has spent (Apify runs and Meta ads, Serper credits, SerpApi searches, Claude vision tokens, from a local ledger in the REM config folder) and the balances each vendor reports. Every `rem keywords` run prints the same summary and writes it into `keywords.md`. Cached answers are free and not counted. A keyword run stops early if the Apify monthly limit has under 0.50 USD left.
 
 One Apify run per keyword, one per rival for Ads Transparency, plus Serper calls if set.
 `--top 0` stops after the results pages. Budgets: `REM_MAX_CREDITS` (per teardown).

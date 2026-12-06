@@ -3,10 +3,11 @@
 // Built for coupon / offer affiliate arbitrage: bid on a merchant or coupon keyword,
 // send the click to a coupon or landing page, earn a commission per order.
 import { ApifyClient, apifyTokenFromEnv } from "./providers/apify.js";
-import { ApifyProvider, type Serp } from "./providers/apify-provider.js";
+import { ApifyProvider, metaRunDays, type Serp } from "./providers/apify-provider.js";
 import { SerpApiClient, serpApiKeyFromEnv } from "./providers/serpapi.js";
 import { reverseEngineer, type EvidenceBundle } from "./index.js";
 import type { Locale } from "./providers/types.js";
+import { describeCreative, readCreatives, visionKeyFromEnv, type CreativeRead } from "./vision.js";
 import { formatBalances, formatTotals, readBalances, readLedger, totals, type Balances, type Totals } from "./ledger.js";
 
 export interface KeywordInput {
@@ -25,6 +26,12 @@ export interface KeywordOptions {
   paidAds?: boolean;
   /** Merchant domains to look up in Ads Transparency (one Apify run each). Default 12, 0 = skip. */
   merchantAds?: number;
+  /** Meta Ad Library: ads read per keyword (billed per ad, about 0.006 USD). 0 / unset = skip. */
+  meta?: number;
+  /** How many keywords get a Meta search. Default: the first keyword of each offer, at most 12. */
+  metaKeywords?: number;
+  /** Ads whose preview image Claude looks at to label the creative style. Default 12, 0 = skip. */
+  creatives?: number;
   /** Results pages read in parallel. Default 3. */
   concurrency?: number;
   /** REM credit budget per rival teardown. */
@@ -93,6 +100,50 @@ export interface MerchantAds {
   error?: string;
 }
 
+/** One Meta (Facebook / Instagram) ad found for a keyword. */
+export interface MetaAdView {
+  id: string;
+  pageId: string;
+  pageName: string;
+  active: boolean;
+  runningDays: number;
+  started?: string;
+  format?: string;
+  platforms: string[];
+  headline?: string;
+  body?: string;
+  cta?: string;
+  landing?: string;
+  videoUrl?: string;
+  thumbUrl?: string;
+  /** Meta's own "made with AI" label: a fact, unlike the visual read below. */
+  aiLabel: boolean;
+  variants: number;
+  url: string;
+  creative?: CreativeRead;
+}
+
+export interface MetaKeywordResult {
+  keyword: string;
+  offer?: string;
+  ads: MetaAdView[];
+  error?: string;
+}
+
+export interface MetaAdvertiser {
+  pageName: string;
+  pageId: string;
+  ads: number;
+  activeAds: number;
+  longestDays: number;
+  formats: Record<string, number>;
+  landings: string[];
+  videoShare: number;
+  aiLabeled: number;
+  /** Their longest-running ad copy, the closest proxy for a winner. */
+  topCopy: string[];
+}
+
 export interface KeywordReport {
   generatedAt: string;
   locale: Locale;
@@ -104,6 +155,12 @@ export interface KeywordReport {
   /** What the other advertisers' ad text promises (only ads whose text Google exposes). */
   merchantCopyPatterns: { tag: string; ads: number; share: number }[];
   longestRunning: { domain: string; advertiser?: string; days: number; headline?: string; url?: string }[];
+  /** Meta ads found per keyword (only when asked for). */
+  metaAds: MetaKeywordResult[];
+  metaAdvertisers: MetaAdvertiser[];
+  metaCopyPatterns: { tag: string; ads: number; share: number }[];
+  /** Creative styles Claude read from ad preview images, with how many ads had each. */
+  creativeStyles: { style: string; ads: number; share: number }[];
   notes: string[];
   /** What this run billed (from the ledger) and the account balances before and after. */
   spend?: { totals: Totals; before: Balances; after: Balances };
@@ -249,6 +306,7 @@ function tallyTags(tagSets: string[][]): { tag: string; ads: number; share: numb
 
 /** Merchant domains seen in the results, most visible first, one per brand label. */
 export function merchantDomains(rivals: Rival[], max: number): string[] {
+  if (max <= 0) return [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const r of rivals) {
@@ -300,6 +358,90 @@ export function groupAdvertisers(domain: string, ads: any[]): MerchantAds {
   return { domain, ownAds: own, totalAds: ads.length, others: [...by.values()].sort((a, b) => b.longestDays - a.longestDays || b.ads - a.ads) };
 }
 
+const META_USD_PER_AD = 0.0058;
+
+/** Scrape Creators-shaped Meta ad → the compact view the report uses. */
+export function metaAdView(a: any): MetaAdView {
+  const s = a.snapshot ?? {};
+  const card = (s.cards ?? [])[0] ?? {};
+  const video = (s.videos ?? [])[0] ?? (card.video_hd_url || card.video_sd_url ? card : undefined);
+  const image = (s.images ?? [])[0] ?? card;
+  const thumb = video?.video_preview_image_url ?? image?.original_image_url ?? image?.resized_image_url ?? undefined;
+  const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 400) : undefined);
+  return {
+    id: String(a.ad_archive_id),
+    pageId: String(a.page_id ?? ""),
+    pageName: String(a.page_name ?? ""),
+    active: Boolean(a.is_active),
+    runningDays: metaRunDays(a),
+    started: a.start_date_string?.slice(0, 10),
+    format: s.display_format,
+    platforms: (a.publisher_platform ?? []) as string[],
+    headline: text(s.title ?? card.title),
+    body: text(s.body?.text ?? card.body),
+    cta: s.cta_text ?? card.cta_text ?? undefined,
+    landing: s.link_url ?? card.link_url ?? undefined,
+    videoUrl: video?.video_hd_url ?? video?.video_sd_url ?? undefined,
+    thumbUrl: thumb,
+    aiLabel: Boolean(a.ai_label),
+    variants: Number(a.collation_count ?? 1),
+    url: String(a.url ?? ""),
+  };
+}
+
+export function groupMetaAdvertisers(results: MetaKeywordResult[]): MetaAdvertiser[] {
+  const byPage = new Map<string, MetaAdView[]>();
+  for (const r of results) for (const a of r.ads) byPage.set(a.pageId || a.pageName, [...(byPage.get(a.pageId || a.pageName) ?? []), a]);
+  const out: MetaAdvertiser[] = [];
+  for (const [, ads] of byPage) {
+    const uniq = [...new Map(ads.map(a => [a.id, a])).values()].sort((x, y) => y.runningDays - x.runningDays);
+    const formats: Record<string, number> = {};
+    for (const a of uniq) if (a.format) formats[a.format] = (formats[a.format] ?? 0) + 1;
+    out.push({
+      pageName: uniq[0]!.pageName,
+      pageId: uniq[0]!.pageId,
+      ads: uniq.length,
+      activeAds: uniq.filter(a => a.active).length,
+      longestDays: uniq[0]!.runningDays,
+      formats,
+      landings: [...new Set(uniq.map(a => (a.landing ? domainOf(a.landing) : null)).filter(Boolean) as string[])].slice(0, 4),
+      videoShare: uniq.filter(a => a.videoUrl).length / uniq.length,
+      aiLabeled: uniq.filter(a => a.aiLabel).length,
+      topCopy: uniq.map(a => a.body ?? a.headline).filter(Boolean).slice(0, 2) as string[],
+    });
+  }
+  return out.sort((a, b) => b.longestDays - a.longestDays || b.ads - a.ads);
+}
+
+/** One Meta Ad Library search per chosen keyword, capped by what the Apify account can still pay for. */
+async function collectMetaAds(provider: ApifyProvider, inputs: KeywordInput[], perKeyword: number, maxKeywords: number | undefined, remainingUsd: number | undefined, log: (m: string) => void): Promise<MetaKeywordResult[]> {
+  // The first keyword of each offer (a merchant's name keyword is the one affiliates bid on first).
+  const chosen: KeywordInput[] = [];
+  const seen = new Set<string>();
+  for (const k of inputs) {
+    const key = (k.offer ?? k.keyword).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    chosen.push(k);
+  }
+  let n = Math.min(chosen.length, maxKeywords ?? 12);
+  const each = perKeyword * META_USD_PER_AD;
+  if (remainingUsd != null) n = Math.min(n, Math.max(0, Math.floor((remainingUsd - 0.5) / each)));
+  if (n < chosen.length) log(`→ Meta: ${n} of ${chosen.length} keywords fit the budget (about ${each.toFixed(3)} USD each)`);
+  const out: MetaKeywordResult[] = [];
+  let i = 0;
+  for (const k of chosen.slice(0, n)) {
+    log(`→ Meta ads ${++i}/${n}: ${k.keyword}`);
+    try {
+      const ads = await provider.metaKeywordAds(k.keyword, perKeyword);
+      out.push({ keyword: k.keyword, offer: k.offer, ads: ads.map(metaAdView) });
+    } catch (err) {
+      out.push({ keyword: k.keyword, offer: k.offer, ads: [], error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return out;
+}
+
 export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptions = {}): Promise<{ report: KeywordReport; bundles: Map<string, EvidenceBundle> }> {
   const log = opts.log ?? (() => {});
   const startedAt = new Date().toISOString();
@@ -313,7 +455,7 @@ export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptio
   if (!inputs.length) throw new Error("No keywords given.");
   const locale: Locale = { country: opts.locale?.country ?? process.env.REM_COUNTRY, language: opts.locale?.language ?? process.env.REM_LANGUAGE };
   // One Apify run per keyword unless told otherwise; the budget always covers the whole list.
-  const provider = new ApifyProvider(new ApifyClient(token, Math.max(opts.maxSerpRuns ?? 30, inputs.length)), null, locale);
+  const provider = new ApifyProvider(new ApifyClient(token, Math.max(opts.maxSerpRuns ?? 30, inputs.length) + Math.ceil(inputs.length / 10) + (opts.merchantAds ?? 12) + (opts.top ?? 5) + (opts.meta ? Math.min(opts.metaKeywords ?? 12, inputs.length) : 0) + 5), null, locale);
 
   const notes: string[] = [];
   // SerpApi shows the paid ads on the page; Apify's Google scraper never does. Prefer it when a key exists.
@@ -356,6 +498,28 @@ export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptio
   const rivals = buildRivals(serps, inputs);
   const merchantAds = await collectMerchantAds(provider, rivals, opts.merchantAds ?? 12, log);
   const merchantCopyPatterns = tallyTags(merchantAds.flatMap(m => m.others.flatMap(o => o.sample)).filter(a => a.headline || a.description).map(a => tagList(tagCopy(`${a.headline ?? ""} ${a.description ?? ""}`))));
+  let metaAds: MetaKeywordResult[] = [];
+  let creativeStyles: KeywordReport["creativeStyles"] = [];
+  if (opts.meta && opts.meta > 0) {
+    const left = before.apify ? before.apify.limitUsd - before.apify.usedUsd : undefined;
+    metaAds = await collectMetaAds(provider, inputs, opts.meta, opts.metaKeywords, left, log);
+    const wanted = opts.creatives ?? 12;
+    if (wanted > 0) {
+      if (!visionKeyFromEnv()) notes.push("Creative style check skipped: set ANTHROPIC_API_KEY to let Claude look at the ad preview images.");
+      else {
+        const pool = [...new Map(metaAds.flatMap(r => r.ads).filter(a => a.thumbUrl).map(a => [a.id, a])).values()].sort((x, y) => y.runningDays - x.runningDays).slice(0, wanted);
+        log(`→ looking at ${pool.length} ad preview images`);
+        const reads = await readCreatives(pool.map(a => ({ id: a.id, imageUrl: a.thumbUrl! })), { log });
+        const byId = new Map(reads.map(r => [r.id, r]));
+        for (const r of metaAds) for (const a of r.ads) a.creative = byId.get(a.id);
+        const counts = new Map<string, number>();
+        for (const r of reads) counts.set(r.style, (counts.get(r.style) ?? 0) + 1);
+        creativeStyles = [...counts].map(([style, ads]) => ({ style, ads, share: ads / reads.length })).sort((a, b) => b.ads - a.ads);
+      }
+    }
+  }
+  const metaAdvertisers = groupMetaAdvertisers(metaAds);
+  const metaCopyPatterns = tallyTags(metaAds.flatMap(r => r.ads).filter(a => a.body || a.headline).map(a => tagList(tagCopy(`${a.headline ?? ""} ${a.body ?? ""}`))));
   const bundles = new Map<string, EvidenceBundle>();
   const top = opts.top ?? 5;
   const targets = rivals.filter(r => r.role !== "merchant").slice(0, top);
@@ -377,7 +541,7 @@ export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptio
     .slice(0, 10);
 
   const spend = { totals: totals(readLedger(), startedAt), before, after: await readBalances() };
-  return { report: { generatedAt: new Date().toISOString(), locale, keywords: serps, rivals, copyPatterns: copyPatterns(rivals), merchantAds, merchantCopyPatterns, longestRunning, notes, spend }, bundles };
+  return { report: { generatedAt: new Date().toISOString(), locale, keywords: serps, rivals, copyPatterns: copyPatterns(rivals), merchantAds, merchantCopyPatterns, longestRunning, metaAds, metaAdvertisers, metaCopyPatterns, creativeStyles, notes, spend }, bundles };
 }
 
 export function renderKeywordReport(r: KeywordReport): string {
@@ -415,6 +579,24 @@ export function renderKeywordReport(r: KeywordReport): string {
       L.push("");
     }
     if (r.merchantCopyPatterns.length) L.push("What their ad text promises:", "", ...r.merchantCopyPatterns.map(p => `- ${p.tag}: ${p.ads} ads (${Math.round(p.share * 100)}%)`), "");
+  }
+
+  if (r.metaAds.length) {
+    L.push("", "## Meta (Facebook / Instagram) ads on these keywords", "", "Live ads found in the Meta Ad Library for the first keyword of each offer. Running days is the closest public proxy for a profitable ad; the Library shows no spend or conversions. Video preview images are one frame, so the creative read is a guess.", "");
+    if (r.metaAdvertisers.length) {
+      L.push("| Advertiser | Ads | Live | Longest (days) | Formats | Lands on | Video | Meta AI label |", "|---|---|---|---|---|---|---|---|");
+      for (const m of r.metaAdvertisers.slice(0, 15)) L.push(`| ${m.pageName} | ${m.ads} | ${m.activeAds} | ${m.longestDays} | ${Object.entries(m.formats).map(([k, v]) => `${k.toLowerCase()} ${v}`).join(", ") || "-"} | ${m.landings.join(", ") || "-"} | ${Math.round(m.videoShare * 100)}% | ${m.aiLabeled || "-"} |`);
+    }
+    if (r.creativeStyles.length) L.push("", "Creative styles Claude read from preview images (a guess from one frame; it cannot name the tool that made a video):", "", ...r.creativeStyles.map(c => `- ${c.style.replace(/_/g, " ")}: ${c.ads} ads (${Math.round(c.share * 100)}%)`));
+    if (r.metaCopyPatterns.length) L.push("", "What the Meta ad text promises:", "", ...r.metaCopyPatterns.map(p => `- ${p.tag}: ${p.ads} ads (${Math.round(p.share * 100)}%)`));
+    for (const k of r.metaAds) {
+      L.push("", `### "${k.keyword}"`, k.error ? `Not read: ${k.error}` : `${k.ads.length} ads`);
+      for (const a of [...k.ads].sort((x, y) => y.runningDays - x.runningDays).slice(0, 6)) {
+        const c = a.creative ? ` · creative: ${describeCreative(a.creative)}` : "";
+        L.push(`- **${a.pageName}** · ${a.runningDays}d${a.active ? " live" : " ended"} · ${(a.format ?? "?").toLowerCase()}${a.aiLabel ? " · Meta AI label" : ""}${a.cta ? ` · CTA ${a.cta}` : ""}${c}`, `  - hook: ${(a.body ?? a.headline ?? "-").replace(/\s+/g, " ").slice(0, 200)}`, `  - lands on: ${(a.landing ?? "-").slice(0, 140)}`, `  - media: ${a.videoUrl ? "video" : a.thumbUrl ? "image" : "none"} (direct links are in keywords.json) · [open in Ad Library](${a.url})`);
+      }
+    }
+    L.push("");
   }
 
   L.push("", "## Live ad copy seen on the results pages", "");

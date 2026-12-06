@@ -1,4 +1,5 @@
 import { ApifyClient } from "./apify.js";
+import { recordSpend } from "../ledger.js";
 import { SerperClient } from "./serper.js";
 import { UnsupportedPathError, type DataProvider, type Locale } from "./types.js";
 
@@ -8,6 +9,8 @@ export const ACTORS = {
   googleAds: process.env.REM_APIFY_GOOGLE_ADS || "scrapesage/google-ads-transparency-scraper",
   /** Live sponsored results per keyword (pay per ad found). The standard Google scraper returns none. */
   paidAds: process.env.REM_APIFY_PAID_ADS || "khadinakbar/google-ads-scraper",
+  /** Meta Ad Library (pay per ad, about 0.006 USD). Works for Gulf countries, unlike the Google Actors. */
+  metaAds: process.env.REM_APIFY_META_ADS || "apify/facebook-ads-scraper",
 };
 
 /** Countries the sponsored-results Actor accepts (its input enum). */
@@ -44,6 +47,11 @@ export interface Serp {
  */
 export class ApifyProvider implements DataProvider {
   readonly name = "apify";
+  /**
+   * Meta endpoints are billed per ad, so they stay off for the generic teardown path unless
+   * asked for (`REM_META=1` or `meta: true`). Keyword mode turns it on with `--meta`.
+   */
+  metaEnabled = process.env.REM_META === "1";
   constructor(
     readonly apify: ApifyClient,
     readonly serper: SerperClient | null,
@@ -80,7 +88,44 @@ export class ApifyProvider implements DataProvider {
       });
       return normalizeGoogleAds(items) as T;
     }
+    if (this.metaEnabled && path === "/v1/facebook/adLibrary/search/companies") {
+      const ads = await this.metaKeywordAds(String(params.query ?? ""), 10);
+      const pages = new Map<string, any>();
+      for (const a of ads) if (a.page_id && !pages.has(a.page_id)) pages.set(a.page_id, { page_id: a.page_id, name: a.page_name, page_alias: a.snapshot?.pageProfileUri?.split("/").filter(Boolean).pop(), likes: a.snapshot?.page_like_count });
+      return { searchResults: [...pages.values()] } as T;
+    }
+    if (this.metaEnabled && path === "/v1/facebook/adLibrary/company/ads") {
+      // One cached run per page; the ACTIVE and "most shown" views are derived here, not re-bought.
+      let results = await this.metaPageAds(String(params.pageId ?? ""));
+      if (String(params.status ?? "").toUpperCase() === "ACTIVE") results = results.filter(a => a.is_active);
+      // The Ad Library does not expose impressions outside the EU: the longest-running ads stand in.
+      if (params.sort_by === "total_impressions") results = [...results].sort((x, y) => metaRunDays(y) - metaRunDays(x));
+      return { results, searchResultsCount: results.length } as T;
+    }
     throw new UnsupportedPathError("apify", path);
+  }
+
+  private metaCountry(): string {
+    return (this.locale.country ?? process.env.REM_COUNTRY ?? "ALL").toUpperCase();
+  }
+
+  /** Live ads whose text matches a keyword, in a country (Meta Ad Library keyword search). */
+  async metaKeywordAds(keyword: string, limit = 10): Promise<any[]> {
+    const url = metaLibraryUrl({ q: keyword, country: this.metaCountry(), active: true });
+    return this.metaRun(url, limit, `keyword ${keyword}`);
+  }
+
+  /** Ads of one Facebook page, newest first, active and ended. */
+  async metaPageAds(pageId: string, limit = Number(process.env.REM_META_PAGE_ADS ?? 30)): Promise<any[]> {
+    const url = metaLibraryUrl({ pageId, country: this.metaCountry(), active: false });
+    return this.metaRun(url, limit, `page ${pageId}`);
+  }
+
+  private async metaRun(url: string, limit: number, note: string): Promise<any[]> {
+    const items = await this.apify.run(ACTORS.metaAds, { startUrls: [{ url }], resultsLimit: limit }, { timeoutSecs: 200, limit });
+    // The Actor is billed per ad it returns, so the ledger counts ads, not runs.
+    recordSpend("apify-meta", items.length, "ads", note);
+    return normalizeMetaAds(items);
   }
 
   /**
@@ -174,4 +219,76 @@ export function normalizeGoogleAds(items: any[]): { number_of_ads_estimate: numb
       displayUrl: a.adDisplayUrl,
     }));
   return { number_of_ads_estimate: ads.length, ads };
+}
+
+/** Ad Library search URL (the Actor takes these as start URLs). */
+export function metaLibraryUrl(p: { q?: string; pageId?: string; country?: string; active: boolean }): string {
+  const qs = new URLSearchParams({ active_status: p.active ? "active" : "all", ad_type: "all", country: p.country ?? "ALL", media_type: "all" });
+  if (p.pageId) qs.set("view_all_page_id", p.pageId);
+  else {
+    qs.set("q", p.q ?? "");
+    qs.set("search_type", "keyword_unordered");
+  }
+  return `https://www.facebook.com/ads/library/?${qs}`;
+}
+
+/** Days an ad ran. For a live ad the Library's end date is only "last seen", so now is used. */
+export function metaRunDays(a: any, now = Date.now() / 1000): number {
+  if (!a?.start_date) return 0;
+  const end = a.is_active || !a.end_date ? now : a.end_date;
+  return Math.max(1, Math.round((end - a.start_date) / 86_400));
+}
+
+/**
+ * apify/facebook-ads-scraper items → the snake_case shape `paid.ts` reads from Scrape Creators,
+ * plus `ai_label` (Meta's own "made with AI" flag, `containsDigitalCreatedMedia`).
+ */
+export function normalizeMetaAds(items: any[]): any[] {
+  const seen = new Set<string>();
+  const out: any[] = [];
+  for (const a of items ?? []) {
+    const id = String(a?.adArchiveID ?? a?.adArchiveId ?? "");
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const s = a.snapshot ?? {};
+    const cards = ((s.cards ?? []) as any[]).map(c => ({
+      title: c.title?.trim?.() || undefined,
+      body: c.body?.trim?.() || undefined,
+      link_url: c.linkUrl ?? undefined,
+      cta_text: c.ctaText ?? undefined,
+      video_hd_url: c.videoHdUrl ?? undefined,
+      video_sd_url: c.videoSdUrl ?? undefined,
+      video_preview_image_url: c.videoPreviewImageUrl ?? undefined,
+      original_image_url: c.originalImageUrl ?? undefined,
+      resized_image_url: c.resizedImageUrl ?? undefined,
+    }));
+    out.push({
+      ad_archive_id: id,
+      page_id: String(a.pageID ?? a.pageId ?? s.pageId ?? ""),
+      page_name: a.pageName ?? s.pageName,
+      is_active: Boolean(a.isActive),
+      start_date: a.startDate ?? undefined,
+      end_date: a.endDate ?? undefined,
+      start_date_string: a.startDateFormatted ?? undefined,
+      end_date_string: a.endDateFormatted ?? undefined,
+      collation_count: a.collationCount ?? 1,
+      publisher_platform: (a.publisherPlatform ?? []) as string[],
+      ai_label: Boolean(a.containsDigitalCreatedMedia),
+      url: `https://www.facebook.com/ads/library/?id=${id}`,
+      snapshot: {
+        display_format: s.displayFormat,
+        title: s.title ?? undefined,
+        body: { text: s.body?.text ?? undefined },
+        cta_text: s.ctaText ?? undefined,
+        link_url: s.linkUrl ?? undefined,
+        extra_links: s.extraLinks ?? [],
+        page_like_count: s.pageLikeCount ?? undefined,
+        pageProfileUri: s.pageProfileUri ?? undefined,
+        cards,
+        videos: ((s.videos ?? []) as any[]).map(v => ({ video_hd_url: v.videoHdUrl ?? undefined, video_sd_url: v.videoSdUrl ?? undefined, video_preview_image_url: v.videoPreviewImageUrl ?? undefined })),
+        images: ((s.images ?? []) as any[]).map(i => ({ original_image_url: i.originalImageUrl ?? undefined, resized_image_url: i.resizedImageUrl ?? undefined })),
+      },
+    });
+  }
+  return out;
 }
