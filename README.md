@@ -61,6 +61,10 @@ rem doctor           # which sources your keys unlock
 rem mcp              # run the MCP server
 ```
 
+## Fork additions: Apify provider and keyword mode
+
+This fork can run without Scrape Creators. Set `APIFY_TOKEN` (and optionally `SERPER_API_KEY`) and REM serves Google Ads Transparency and Google search through Apify. `rem keywords` reads the live Google results for your keywords and tears down the rivals. Meta, TikTok, LinkedIn and Reddit are not mapped yet. See [docs/gulf-offer-arbitrage.md](docs/gulf-offer-arbitrage.md).
+
 ## Web app: use your Claude Code or Codex plan
 
 ```bash

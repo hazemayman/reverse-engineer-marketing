@@ -8,6 +8,7 @@ const BASE = "https://api.scrapecreators.com";
  * how many were spent.
  */
 export class ScrapeCreators {
+  readonly name = "scrapecreators";
   spent = 0;
   constructor(
     private readonly apiKey: string,

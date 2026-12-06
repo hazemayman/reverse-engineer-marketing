@@ -22,6 +22,31 @@ export function createServer(): McpServer {
   const server = new McpServer({ name: "reverse-engineer-marketing", version: VERSION });
 
   server.registerTool(
+    "reverse_engineer_keywords",
+    {
+      title: "Reverse engineer who wins Google for a set of keywords",
+      description:
+        "For keywords an offer sells on (e.g. a merchant name + coupon, in Arabic or English), read the live Google results page for a country, list the paid advertisers and organic winners, tag what their ad copy promises (coupon, % off, verified, freshness, free shipping, urgency), and tear down the top non-merchant rivals (landing funnel, tracking/affiliate stack, Google Ads Transparency ads with copy and how long each ran). Needs APIFY_TOKEN. Conversion is not public: treat longest-running ads and repeated copy patterns as proxies. Returns a markdown summary; use it to write briefs adapted to the user's offer.",
+      inputSchema: {
+        keywords: z.array(z.string().min(2)).min(1).max(40).describe("Search terms to check, exactly as a searcher would type them"),
+        offers: z.array(z.string()).optional().describe("Optional merchant/offer name per keyword (same order) so merchants can be told apart from affiliates"),
+        country: z.string().length(2).optional().describe("Searcher country, ISO alpha-2 (SA, AE, EG, KW…)"),
+        language: z.string().min(2).max(5).optional().describe("Result language (ar, en…)"),
+        top: z.number().int().min(0).max(10).optional().describe("Rivals to tear down (default 5, 0 = results pages only)"),
+      },
+    },
+    async ({ keywords, offers, country, language, top }) => {
+      const { analyzeKeywords, renderKeywordReport } = await import("./keywords.js");
+      const { report, bundles } = await analyzeKeywords(
+        keywords.map((keyword, i) => ({ keyword, offer: offers?.[i] })),
+        { locale: { country: country?.toUpperCase(), language: language?.toLowerCase() }, top },
+      );
+      for (const bundle of bundles.values()) await saveRun(bundle);
+      return text(`${renderKeywordReport(report)}\n\nRival teardowns were saved as runs (run ids are the domains' latest runs); call get_evidence with a run_id for details.`);
+    },
+  );
+
+  server.registerTool(
     "reverse_engineer_marketing",
     {
       title: "Reverse engineer a company's marketing",

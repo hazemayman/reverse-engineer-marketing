@@ -183,10 +183,10 @@ async function googleAds(ctx: Ctx, manual: string): Promise<void> {
         advertisers,
         note: Object.keys(advertisers).length > 1 ? "Multiple advertiser names bid on this domain — check for resellers, affiliates or agencies." : undefined,
         shownLast30d: recent,
-        sample: ads.slice(0, 8).map(a => ({ advertiser: a.advertiserName, format: a.format, firstShown: a.firstShown?.slice(0, 10), lastShown: a.lastShown?.slice(0, 10), url: a.adUrl, image: a.imageUrl })),
+        sample: ads.slice(0, 8).map(a => ({ advertiser: a.advertiserName, format: a.format, firstShown: a.firstShown?.slice(0, 10), lastShown: a.lastShown?.slice(0, 10), shownForDays: a.shownForDays, headline: clip(a.headline, 160) || undefined, description: clip(a.description, 300) || undefined, displayUrl: a.displayUrl, url: a.adUrl, image: a.imageUrl })),
       },
     });
-    addContent(ctx, ads.map(a => ({ id: `google:${a.creativeId}`, platform: "google_ads" as const, kind: "ad" as const, url: a.adUrl, title: `${a.format ?? "ad"} by ${a.advertiserName ?? "?"}`, thumb: a.imageUrl, author: a.advertiserName, date: a.firstShown?.slice(0, 10), status: Date.now() - Date.parse(a.lastShown) < 30 * 86_400_000 ? ("active" as const) : ("inactive" as const), tags: [a.format].filter(Boolean) })), ge.id);
+    addContent(ctx, ads.map(a => ({ id: `google:${a.creativeId}`, platform: "google_ads" as const, kind: "ad" as const, url: a.adUrl, title: clip(a.headline, 140) || `${a.format ?? "ad"} by ${a.advertiserName ?? "?"}`, text: clip(a.description, 400) || undefined, thumb: a.imageUrl, author: a.advertiserName, date: a.firstShown?.slice(0, 10), status: Date.now() - Date.parse(a.lastShown) < 30 * 86_400_000 ? ("active" as const) : ("inactive" as const), tags: [a.format].filter(Boolean) })), ge.id);
   } catch (err) {
     store.unknown({ channel: "paid_google", reason: errMsg(err), manualCheck: manual });
   }

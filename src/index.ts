@@ -8,7 +8,7 @@ import { collectPaid } from "./sources/paid.js";
 import type { LogoCandidate } from "./sources/html.js";
 import { rankLogos } from "./sources/identity.js";
 import { collectCommunity, collectFounders, mergeFounders, type Founder } from "./sources/people.js";
-import { scrapeCreatorsFromEnv } from "./sources/scrapecreators.js";
+import { providerFromEnv, type Locale } from "./providers/index.js";
 import { collectSeo } from "./sources/seo.js";
 import { collectSocial } from "./sources/social.js";
 import { collectWebsite } from "./sources/website.js";
@@ -33,6 +33,8 @@ export interface RunOptions {
   /** Limit to some areas (website always runs: it discovers handles for the rest). */
   only?: Area[];
   maxCredits?: number;
+  /** Country / language for ad and search lookups (ISO codes), e.g. { country: "SA", language: "ar" }. */
+  locale?: Locale;
   /** Override discovered handles, e.g. { tiktok: "notionhq" }. */
   handles?: Ctx["found"]["socials"];
   log?: (msg: string) => void;
@@ -51,7 +53,7 @@ export interface EvidenceBundle {
   evidence: Evidence[];
   unknowns: Unknown[];
   sources: SourceRun[];
-  credits: { scrapecreators: number | null };
+  credits: { scrapecreators: number | null; provider?: string | null };
   /** Posts, videos, ads and threads to review (not sent to the LLM). */
   content: ContentItem[];
   /** Brand logo (best first, UI falls through on load errors) and ranked founders. */
@@ -63,7 +65,7 @@ export const VERSION = "0.1.0";
 export async function reverseEngineer(input: string, opts: RunOptions = {}): Promise<EvidenceBundle> {
   const target = parseTarget(input);
   const store = new EvidenceStore();
-  const sc = scrapeCreatorsFromEnv(opts.maxCredits ?? Number(process.env.REM_MAX_CREDITS ?? 50));
+  const sc = providerFromEnv(opts.maxCredits ?? Number(process.env.REM_MAX_CREDITS ?? 50), opts.locale ? { ...opts.locale } : undefined);
   const log = opts.log ?? (() => {});
   const ctx: Ctx = { target, store, sc, log, content: [], found: { socials: { ...opts.handles }, people: [], appStoreIds: [], playIds: [], logos: [], founderHints: [] } };
   const want = (a: Area) => !opts.only?.length || opts.only.includes(a);
@@ -118,7 +120,7 @@ export async function reverseEngineer(input: string, opts: RunOptions = {}): Pro
     evidence: store.items,
     unknowns: store.unknowns,
     sources: store.runs,
-    credits: { scrapecreators: sc ? sc.spent : null },
+    credits: { scrapecreators: sc ? sc.spent : null, provider: sc?.name ?? null },
     content: ctx.content,
     identity: {
       logo: logos[0]?.url,

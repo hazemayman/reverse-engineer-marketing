@@ -1,6 +1,9 @@
 node_modules/
 dist/
 rem-reports/
+# private keyword / offer lists
+offers.local*
+*.local.txt
 .env
 .env.local
 *.log

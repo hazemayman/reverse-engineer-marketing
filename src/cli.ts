@@ -25,6 +25,7 @@ Usage
   rem mcp                   run the MCP server (stdio) for Claude Code, Codex, Cursor…
   rem doctor                show which sources your keys unlock
   rem setup                 connect REM to Claude Code / Codex (shows the plan, asks first)
+  rem keywords <kw>...      who wins Google for your keywords (paid + organic), then tear down the rivals
   rem diff <domain>         what changed since the previous run (or: rem diff <runA> <runB>)
   rem demo                  open a recorded Cal AI teardown in the web app — no keys needed
 
@@ -37,12 +38,16 @@ Options
   --model <id>              Claude model for the report (default claude-opus-5)
   --max-credits <n>         Scrape Creators budget per run (default 50)
   --port <n>                web app port (default 4321)
+  --country <cc>            keywords/ads: country of the searcher, e.g. SA, AE, EG (also REM_COUNTRY)
+  --language <ll>           keywords: result language, e.g. ar, en (also REM_LANGUAGE)
+  --top <n>                 keywords: rivals to tear down (default 5, 0 = results pages only)
+  --file <path>             keywords: one keyword per line ("offer :: keyword" to name the merchant)
   --client <list>           setup: claude_code,codex (default: all detected)
   --dry-run / --yes         setup: only show the plan / apply without asking
   --no-open                 don't open the browser for rem web
   -q, --quiet               no progress output
 
-Keys (all optional): SCRAPECREATORS_API_KEY, ANTHROPIC_API_KEY — see .env.example`;
+Keys (all optional): SCRAPECREATORS_API_KEY or APIFY_TOKEN (+ SERPER_API_KEY), ANTHROPIC_API_KEY — see .env.example`;
 
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
@@ -72,6 +77,7 @@ async function main(argv: string[]): Promise<number> {
     const { setup } = await import("./setup.js");
     return setup({ clients: args.client ? String(args.client).split(",") : [], yes: Boolean(args.yes), dryRun: Boolean(args["dry-run"]), json: Boolean(args.json) });
   }
+  if (cmd === "keywords") return keywords(args);
   if (cmd === "diff") return diff(args._.slice(1), Boolean(args.json));
   if (cmd === "demo") return demo(Boolean(args["no-open"]), Number(args.port ?? process.env.REM_PORT ?? 4321));
 
@@ -114,6 +120,36 @@ async function main(argv: string[]): Promise<number> {
   return 0;
 }
 
+async function keywords(args: Args): Promise<number> {
+  const { analyzeKeywords, parseKeywordLines, renderKeywordReport } = await import("./keywords.js");
+  const { readFile } = await import("node:fs/promises");
+  const inputs = [...args._.slice(1).map(k => ({ keyword: k })), ...(args.file ? parseKeywordLines(await readFile(String(args.file), "utf8")) : [])];
+  const log = args.quiet || args.json ? () => {} : (m: string) => console.error(m);
+  const { report, bundles } = await analyzeKeywords(inputs, {
+    locale: { country: args.country ? String(args.country).toUpperCase() : undefined, language: args.language ? String(args.language).toLowerCase() : undefined },
+    top: args.top !== undefined ? Number(args.top) : undefined,
+    maxCredits: args["max-credits"] ? Number(args["max-credits"]) : undefined,
+    log,
+  });
+  if (args.json) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}
+`);
+    return 0;
+  }
+  const dir = resolve(args.out ?? join("rem-reports", `keywords-${report.generatedAt.slice(0, 10)}`));
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "keywords.json"), JSON.stringify(report, null, 2));
+  await writeFile(join(dir, "keywords.md"), renderKeywordReport(report));
+  for (const [domain, bundle] of bundles) {
+    const sub = join(dir, domain.replace(/[^a-z0-9.-]/gi, "_"));
+    await mkdir(sub, { recursive: true });
+    await writeFile(join(sub, "evidence.json"), JSON.stringify(bundle, null, 2));
+    await writeFile(join(sub, "report.md"), renderMarkdown(bundle, {}));
+  }
+  console.log(join(dir, "keywords.md"));
+  return 0;
+}
+
 function openBrowser(url: string): void {
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
   const argv = process.platform === "win32" ? ["/c", "start", "", url] : [url];
@@ -122,11 +158,15 @@ function openBrowser(url: string): void {
 
 function doctor(): number {
   const sc = Boolean(process.env.SCRAPECREATORS_API_KEY || process.env.SCRAPE_CREATORS_API_KEY);
+  const ap = Boolean(process.env.APIFY_TOKEN || process.env.APIFY_API_TOKEN);
+  const sp = Boolean(process.env.SERPER_API_KEY);
   const ai = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
   const row = (ok: boolean, name: string, what: string) => console.log(`${ok ? "✓" : "·"} ${name.padEnd(24)} ${what}`);
   console.log(`reverse-engineer-marketing v${VERSION} · node ${process.version}\n`);
   row(true, "free sources", "website, pixels + GTM, SEO/sitemaps, AI-crawler stance, Wayback history, App Store/Play, Hacker News");
   row(sc, "SCRAPECREATORS_API_KEY", sc ? "Meta/Google/LinkedIn ad libraries, TikTok/IG/YouTube/X/LinkedIn stats, founders, Reddit, Product Hunt" : "not set — paid/social/founders become manual-check links (https://scrapecreators.com)");
+  row(ap, "APIFY_TOKEN", ap ? "Google Ads Transparency (ads by domain), live Google results with paid ads (rem keywords)" : "not set: used instead of Scrape Creators; unlocks keyword mode");
+  row(sp, "SERPER_API_KEY", sp ? "cheap Google lookups for the Apify provider" : "not set: optional");
   row(ai, "ANTHROPIC_API_KEY", ai ? `written strategy report (${process.env.REM_MODEL ?? "claude-opus-5"})` : "not set — CLI writes the evidence report; via MCP your agent writes the strategy");
   return 0;
 }

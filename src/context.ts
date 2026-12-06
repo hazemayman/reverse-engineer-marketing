@@ -1,6 +1,6 @@
 import type { ContentItem, EvidenceStore } from "./evidence.js";
 import type { LogoCandidate } from "./sources/html.js";
-import type { ScrapeCreators } from "./sources/scrapecreators.js";
+import type { DataProvider } from "./providers/types.js";
 import type { Target } from "./target.js";
 
 /** Social handles and links discovered on the site (and enriched by later sources). */
@@ -30,7 +30,8 @@ export interface FounderHint {
 export interface Ctx {
   target: Target;
   store: EvidenceStore;
-  sc: ScrapeCreators | null;
+  /** Paid data provider (Scrape Creators or Apify); the field keeps its old name for the collectors. */
+  sc: DataProvider | null;
   found: Discovered;
   content: ContentItem[];
   log: (msg: string) => void;

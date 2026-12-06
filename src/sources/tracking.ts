@@ -72,6 +72,18 @@ const SIGNATURES: Signature[] = [
   { id: "partnerstack", name: "PartnerStack", category: "affiliate", implies: "affiliate", patterns: [/partnerstack/i] },
   { id: "tolt", name: "Tolt", category: "affiliate", implies: "affiliate", patterns: [/cdn\.tolt\.io/i] },
   { id: "impact", name: "impact.com", category: "affiliate", implies: "affiliate", patterns: [/impactradius|impact-ad\.|utt\.impactcdn/i] },
+  // MENA / Gulf affiliate networks. Matched on the network's name in links and scripts, so a
+  // coupon site that sends clicks through one of them shows which network pays it.
+  // Name-based patterns: not yet checked against live pages, treat a hit as a lead to confirm.
+  { id: "arabyads", name: "ArabyAds", category: "affiliate", implies: "affiliate", patterns: [/arabyads/i] },
+  { id: "platformance", name: "Platformance", category: "affiliate", implies: "affiliate", patterns: [/platformance/i] },
+  { id: "icubes", name: "iCubes", category: "affiliate", implies: "affiliate", patterns: [/icubeswire|icubes\.co/i] },
+  { id: "digizag", name: "DigiZag", category: "affiliate", implies: "affiliate", patterns: [/digizag/i] },
+  { id: "arabclicks", name: "Arabclicks", category: "affiliate", implies: "affiliate", patterns: [/arabclicks/i] },
+  { id: "omolaat", name: "Omolaat", category: "affiliate", implies: "affiliate", patterns: [/omolaat/i] },
+  { id: "growthnity", name: "Growthnity", category: "affiliate", implies: "affiliate", patterns: [/growthnity/i] },
+  { id: "admitad", name: "Admitad", category: "affiliate", implies: "affiliate", patterns: [/admitad/i] },
+  { id: "optimise", name: "Optimise", category: "affiliate", implies: "affiliate", patterns: [/optimisemedia|\.optimise\.com|optimise\.co/i] },
   { id: "dub", name: "Dub Partners", category: "affiliate", implies: "affiliate", patterns: [/dubcdn\.com|@dub\/analytics/i] },
   { id: "growsurf", name: "GrowSurf (referrals)", category: "affiliate", implies: "referral", patterns: [/growsurf/i] },
   { id: "viral_loops", name: "Viral Loops (referrals)", category: "affiliate", implies: "referral", patterns: [/viral-loops|viralloops/i] },
