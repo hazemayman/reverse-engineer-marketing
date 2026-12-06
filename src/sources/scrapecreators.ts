@@ -1,4 +1,5 @@
 import { cached } from "../http.js";
+import { recordSpend } from "../ledger.js";
 
 const BASE = "https://api.scrapecreators.com";
 
@@ -26,6 +27,7 @@ export class ScrapeCreators {
     return cached(`sc:${url}`, async () => {
       if (!this.can()) throw new Error(`Scrape Creators credit budget (${this.budget}) reached`);
       this.spent++;
+      recordSpend("scrapecreators", 1, "credits", path);
       const res = await fetch(url, { headers: { "x-api-key": this.apiKey }, signal: AbortSignal.timeout(45_000) });
       const json = (await res.json().catch(() => null)) as any;
       if (!res.ok || json?.success === false) {

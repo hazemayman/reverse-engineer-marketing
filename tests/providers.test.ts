@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApifyClient } from "../src/providers/apify.js";
 import { ApifyProvider, normalizeGoogleAds, normalizeSerp } from "../src/providers/apify-provider.js";
@@ -6,6 +9,8 @@ import { UnsupportedPathError } from "../src/providers/types.js";
 import { buildRivals, classifyDomain, copyPatterns, domainOf, parseKeywordLines, tagCopy } from "../src/keywords.js";
 
 process.env.REM_NO_CACHE = "1";
+// Tests must never write to the real spend ledger.
+process.env.REM_CONFIG_DIR = mkdtempSync(join(tmpdir(), "rem-test-"));
 
 const serpItems = [
   {
@@ -153,6 +158,25 @@ describe("serpapi", () => {
     const { SerpApiClient } = await import("../src/providers/serpapi.js");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "Invalid API key" }), { status: 401 })));
     await expect(new SerpApiClient("secret-key-xyz", 1).serp("q2")).rejects.toThrow(/Invalid API key/);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("spend ledger", () => {
+  it("records billed calls only and totals them", async () => {
+    const { recordSpend, readLedger, totals, formatTotals } = await import("../src/ledger.js");
+    const base = totals(readLedger());
+    recordSpend("apify", 1, "runs", "x");
+    recordSpend("apify", 1, "runs", "y");
+    recordSpend("serper", 2, "credits");
+    const t = totals(readLedger());
+    expect(t.apify!.units - (base.apify?.units ?? 0)).toBe(2);
+    expect(t.serper!.units - (base.serper?.units ?? 0)).toBe(2);
+    expect(formatTotals({ apify: { units: 2, unit: "runs", calls: 2 } })).toContain("apify: 2 runs");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 201 })));
+    const { ApifyClient } = await import("../src/providers/apify.js");
+    await new ApifyClient("t", 2).run("a/b", { q: Math.random() });
+    expect(totals(readLedger()).apify!.units - (base.apify?.units ?? 0)).toBe(3);
     vi.unstubAllGlobals();
   });
 });

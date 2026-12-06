@@ -26,6 +26,7 @@ Usage
   rem doctor                show which sources your keys unlock
   rem setup                 connect REM to Claude Code / Codex (shows the plan, asks first)
   rem keywords <kw>...      who wins Google for your keywords (paid + organic), then tear down the rivals
+  rem credits               what you have spent (Apify runs, Serper/SerpApi credits) and the balances left
   rem diff <domain>         what changed since the previous run (or: rem diff <runA> <runB>)
   rem demo                  open a recorded Cal AI teardown in the web app — no keys needed
 
@@ -78,6 +79,7 @@ async function main(argv: string[]): Promise<number> {
     return setup({ clients: args.client ? String(args.client).split(",") : [], yes: Boolean(args.yes), dryRun: Boolean(args["dry-run"]), json: Boolean(args.json) });
   }
   if (cmd === "keywords") return keywords(args);
+  if (cmd === "credits") return credits(args);
   if (cmd === "diff") return diff(args._.slice(1), Boolean(args.json));
   if (cmd === "demo") return demo(Boolean(args["no-open"]), Number(args.port ?? process.env.REM_PORT ?? 4321));
 
@@ -146,7 +148,29 @@ async function keywords(args: Args): Promise<number> {
     await writeFile(join(sub, "evidence.json"), JSON.stringify(bundle, null, 2));
     await writeFile(join(sub, "report.md"), renderMarkdown(bundle, {}));
   }
+  if (report.spend) {
+    const { formatBalances, formatTotals } = await import("./ledger.js");
+    log(`\nCredits spent: ${formatTotals(report.spend.totals)}`);
+    for (const l of formatBalances(report.spend.after)) log(`  ${l}`);
+  }
   console.log(join(dir, "keywords.md"));
+  return 0;
+}
+
+async function credits(args: Args): Promise<number> {
+  const { readLedger, totals, formatTotals, readBalances, formatBalances } = await import("./ledger.js");
+  const entries = readLedger();
+  const now = new Date();
+  const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+  const balances = await readBalances();
+  if (args.json) {
+    process.stdout.write(`${JSON.stringify({ today: totals(entries, today), thisMonth: totals(entries, month), allTime: totals(entries), balances }, null, 2)}\n`);
+    return 0;
+  }
+  console.log(`Spent by REM (cached answers are free and not counted)\n  today:      ${formatTotals(totals(entries, today))}\n  this month: ${formatTotals(totals(entries, month))}\n  all time:   ${formatTotals(totals(entries))}\n\nAccount balances (from each vendor)`);
+  const b = formatBalances(balances);
+  console.log(b.length ? b.map(x => `  ${x}`).join("\n") : "  none available (no keys set)");
   return 0;
 }
 

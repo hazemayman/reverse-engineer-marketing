@@ -7,6 +7,7 @@ import { ApifyProvider, type Serp } from "./providers/apify-provider.js";
 import { SerpApiClient, serpApiKeyFromEnv } from "./providers/serpapi.js";
 import { reverseEngineer, type EvidenceBundle } from "./index.js";
 import type { Locale } from "./providers/types.js";
+import { formatBalances, formatTotals, readBalances, readLedger, totals, type Balances, type Totals } from "./ledger.js";
 
 export interface KeywordInput {
   keyword: string;
@@ -102,6 +103,8 @@ export interface KeywordReport {
   merchantCopyPatterns: { tag: string; ads: number; share: number }[];
   longestRunning: { domain: string; advertiser?: string; days: number; headline?: string; url?: string }[];
   notes: string[];
+  /** What this run billed (from the ledger) and the account balances before and after. */
+  spend?: { totals: Totals; before: Balances; after: Balances };
 }
 
 // Google, social and reference sites rank for everything and are not competitors.
@@ -284,6 +287,12 @@ export function groupAdvertisers(domain: string, ads: any[]): MerchantAds {
 
 export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptions = {}): Promise<{ report: KeywordReport; bundles: Map<string, EvidenceBundle> }> {
   const log = opts.log ?? (() => {});
+  const startedAt = new Date().toISOString();
+  const before = await readBalances();
+  if (before.apify && before.apify.limitUsd - before.apify.usedUsd < 0.5) {
+    const used = `${before.apify.usedUsd.toFixed(2)} of ${before.apify.limitUsd.toFixed(2)} USD`;
+    throw new Error(`Apify monthly limit almost reached (${used} used). Raise the limit in the Apify console or wait for the reset${before.apify.cycleEnds ? ` on ${before.apify.cycleEnds.slice(0, 10)}` : ""}.`);
+  }
   const token = apifyTokenFromEnv();
   if (!token) throw new Error("Keyword mode needs APIFY_TOKEN (live Google results with their paid ads come from Apify's Google Search scraper).");
   if (!inputs.length) throw new Error("No keywords given.");
@@ -343,7 +352,8 @@ export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptio
     .sort((a, b) => b.days - a.days)
     .slice(0, 10);
 
-  return { report: { generatedAt: new Date().toISOString(), locale, keywords: serps, rivals, copyPatterns: copyPatterns(rivals), merchantAds, merchantCopyPatterns, longestRunning, notes }, bundles };
+  const spend = { totals: totals(readLedger(), startedAt), before, after: await readBalances() };
+  return { report: { generatedAt: new Date().toISOString(), locale, keywords: serps, rivals, copyPatterns: copyPatterns(rivals), merchantAds, merchantCopyPatterns, longestRunning, notes, spend }, bundles };
 }
 
 export function renderKeywordReport(r: KeywordReport): string {
@@ -400,6 +410,12 @@ export function renderKeywordReport(r: KeywordReport): string {
       if (t.unknowns.length) L.push("", "Not checked:", ...t.unknowns.slice(0, 6).map(u => `- ${u.channel}: ${u.reason}`));
       L.push("");
     }
+  }
+  if (r.spend) {
+    L.push("## Credits spent by this run", "", `- ${formatTotals(r.spend.totals)}`);
+    const b = formatBalances(r.spend.after);
+    if (b.length) L.push(...b.map(x => `- ${x}`));
+    L.push("");
   }
   if (r.notes.length) L.push("## Notes", "", ...r.notes.map(n => `- ${n}`), "");
   return L.join("\n");

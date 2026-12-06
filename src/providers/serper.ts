@@ -1,4 +1,5 @@
 import { cached } from "../http.js";
+import { recordSpend } from "../ledger.js";
 
 /** Serper.dev Google search: cheap and fast organic results. */
 export class SerperClient {
@@ -25,6 +26,7 @@ export class SerperClient {
       });
       const json = (await res.json().catch(() => null)) as any;
       if (!res.ok) throw new Error(`serper: ${json?.message ?? `HTTP ${res.status}`}`);
+      recordSpend("serper", Number(json?.credits ?? 1), "credits", "search");
       return normalizeSerper(json);
     });
   }

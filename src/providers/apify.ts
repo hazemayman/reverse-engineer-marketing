@@ -1,4 +1,5 @@
 import { cached } from "../http.js";
+import { recordSpend } from "../ledger.js";
 
 const BASE = "https://api.apify.com/v2";
 
@@ -27,6 +28,7 @@ export class ApifyClient {
     return cached(`apify:${id}:${JSON.stringify(input)}:${opts.limit ?? ""}`, async () => {
       if (!this.can()) throw new Error(`Apify run budget (${this.maxRuns}) reached`);
       this.runs++;
+      recordSpend("apify", 1, "runs", id);
       const res = await fetch(url, {
         method: "POST",
         // The token goes in a header, never in the URL (URLs end up in logs and the cache key).

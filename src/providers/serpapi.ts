@@ -1,4 +1,5 @@
 import { cached } from "../http.js";
+import { recordSpend } from "../ledger.js";
 import type { Serp, SerpAd, SerpOrganic } from "./apify-provider.js";
 import type { Locale } from "./types.js";
 
@@ -35,6 +36,7 @@ export class SerpApiClient {
       const res = await fetch(`https://serpapi.com/search.json?${new URLSearchParams({ ...params, api_key: this.key })}`, { signal: AbortSignal.timeout(60_000) });
       const json = (await res.json().catch(() => null)) as any;
       if (!res.ok || json?.error) throw new Error(`serpapi: ${json?.error ?? `HTTP ${res.status}`}`);
+      recordSpend("serpapi", 1, "searches", "search");
       return normalizeSerpApi(keyword, json);
     });
   }

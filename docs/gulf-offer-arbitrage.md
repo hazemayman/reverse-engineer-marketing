@@ -54,5 +54,7 @@ Run the same keyword at different times before drawing conclusions.
 
 ## Costs
 
+`rem credits` shows what REM has spent (Apify runs, Serper credits, SerpApi searches, from a local ledger in the REM config folder) and the balances each vendor reports. Every `rem keywords` run prints the same summary and writes it into `keywords.md`. Cached answers are free and not counted. A keyword run stops early if the Apify monthly limit has under 0.50 USD left.
+
 One Apify run per keyword, one per rival for Ads Transparency, plus Serper calls if set.
 `--top 0` stops after the results pages. Budgets: `REM_MAX_CREDITS` (per teardown).
