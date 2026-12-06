@@ -39,7 +39,7 @@ Options
   --model <id>              Claude model for the report (default claude-opus-5)
   --max-credits <n>         Scrape Creators budget per run (default 50)
   --port <n>                web app port (default 4321)
-  --country <cc>            keywords/ads: country of the searcher, e.g. SA, AE, EG (also REM_COUNTRY)
+  --country <cc[,cc]>       keywords/ads: market(s), e.g. SA or SA,AE or SA:ar,AE:en (language per market)
   --language <ll>           keywords: result language, e.g. ar, en (also REM_LANGUAGE)
   --top <n>                 keywords: rivals to tear down (default 5, 0 = results pages only)
   --file <path>             keywords: one keyword per line ("offer :: keyword" to name the merchant)
@@ -123,37 +123,48 @@ async function main(argv: string[]): Promise<number> {
 }
 
 async function keywords(args: Args): Promise<number> {
-  const { analyzeKeywords, parseKeywordLines, renderKeywordReport } = await import("./keywords.js");
+  const { analyzeKeywords, parseKeywordLines, parseMarkets, renderKeywordReport } = await import("./keywords.js");
   const { readFile } = await import("node:fs/promises");
   const inputs = [...args._.slice(1).map(k => ({ keyword: k })), ...(args.file ? parseKeywordLines(await readFile(String(args.file), "utf8")) : [])];
   const log = args.quiet || args.json ? () => {} : (m: string) => console.error(m);
-  const { report, bundles } = await analyzeKeywords(inputs, {
-    locale: { country: args.country ? String(args.country).toUpperCase() : undefined, language: args.language ? String(args.language).toLowerCase() : undefined },
-    top: args.top !== undefined ? Number(args.top) : undefined,
-    maxCredits: args["max-credits"] ? Number(args["max-credits"]) : undefined,
-    log,
-  });
+  const markets = parseMarkets(args.country ? String(args.country) : undefined, args.language ? String(args.language) : undefined);
+  const base = args.out ? resolve(args.out) : undefined;
+  const results: { market: string; report: Awaited<ReturnType<typeof analyzeKeywords>>["report"] }[] = [];
+  for (const locale of markets) {
+    const market = locale.country ?? "ANY";
+    log(`
+=== market ${market}${locale.language ? ` (${locale.language})` : ""} ===`);
+    const { report, bundles } = await analyzeKeywords(inputs, {
+      locale,
+      top: args.top !== undefined ? Number(args.top) : undefined,
+      maxCredits: args["max-credits"] ? Number(args["max-credits"]) : undefined,
+      log,
+    });
+    results.push({ market, report });
+    if (args.json) continue;
+    const root = base ?? resolve(join("rem-reports", `keywords-${report.generatedAt.slice(0, 10)}`));
+    const dir = markets.length > 1 ? join(root, market) : root;
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "keywords.json"), JSON.stringify(report, null, 2));
+    await writeFile(join(dir, "keywords.md"), renderKeywordReport(report));
+    for (const [domain, bundle] of bundles) {
+      const sub = join(dir, domain.replace(/[^a-z0-9.-]/gi, "_"));
+      await mkdir(sub, { recursive: true });
+      await writeFile(join(sub, "evidence.json"), JSON.stringify(bundle, null, 2));
+      await writeFile(join(sub, "report.md"), renderMarkdown(bundle, {}));
+    }
+    console.log(join(dir, "keywords.md"));
+  }
   if (args.json) {
-    process.stdout.write(`${JSON.stringify(report, null, 2)}
+    process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0]!.report : Object.fromEntries(results.map(r => [r.market, r.report])), null, 2)}
 `);
     return 0;
   }
-  const dir = resolve(args.out ?? join("rem-reports", `keywords-${report.generatedAt.slice(0, 10)}`));
-  await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, "keywords.json"), JSON.stringify(report, null, 2));
-  await writeFile(join(dir, "keywords.md"), renderKeywordReport(report));
-  for (const [domain, bundle] of bundles) {
-    const sub = join(dir, domain.replace(/[^a-z0-9.-]/gi, "_"));
-    await mkdir(sub, { recursive: true });
-    await writeFile(join(sub, "evidence.json"), JSON.stringify(bundle, null, 2));
-    await writeFile(join(sub, "report.md"), renderMarkdown(bundle, {}));
+  const last = results[results.length - 1]?.report.spend;
+  if (last) {
+    const { formatBalances } = await import("./ledger.js");
+    for (const l of formatBalances(last.after)) log(`  ${l}`);
   }
-  if (report.spend) {
-    const { formatBalances, formatTotals } = await import("./ledger.js");
-    log(`\nCredits spent: ${formatTotals(report.spend.totals)}`);
-    for (const l of formatBalances(report.spend.after)) log(`  ${l}`);
-  }
-  console.log(join(dir, "keywords.md"));
   return 0;
 }
 

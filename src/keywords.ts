@@ -21,6 +21,8 @@ export interface KeywordOptions {
   top?: number;
   /** Apify run budget for the SERP lookups (one run per keyword). At least the number of keywords. */
   maxSerpRuns?: number;
+  /** Read the paid ads on each results page (default true). */
+  paidAds?: boolean;
   /** Merchant domains to look up in Ads Transparency (one Apify run each). Default 12, 0 = skip. */
   merchantAds?: number;
   /** Results pages read in parallel. Default 3. */
@@ -166,6 +168,19 @@ export function apexOf(domain: string): string {
 
 const COUPON_WORDS = /coupon|code|deal|offer|promo|voucher|saving|discount|cashback|kobon|kod|e5smley|wafer|waffer|khasm|كود|كوبون|خصم|عروض/i;
 
+/** "SA,AE" or "SA:ar,AE:en" → markets; a bare --language applies to every market without its own. */
+export function parseMarkets(country: string | undefined, language: string | undefined): { country?: string; language?: string }[] {
+  if (!country) return [{ country: undefined, language: language?.toLowerCase() }];
+  return country
+    .split(",")
+    .map(t => t.trim())
+    .filter(Boolean)
+    .map(t => {
+      const [c, l] = t.split(":");
+      return { country: c!.toUpperCase(), language: (l ?? language)?.toLowerCase() };
+    });
+}
+
 export function classifyDomain(domain: string, offers: string[]): Role {
   // A coupon site that carries the brand name ("couponnoon.com") is an affiliate, not the merchant.
   if (COUPON_WORDS.test(domain)) return "coupon_affiliate";
@@ -305,7 +320,6 @@ export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptio
   const serpApiKey = serpApiKeyFromEnv();
   const serpApi = serpApiKey ? new SerpApiClient(serpApiKey, Math.max(opts.maxSerpRuns ?? 30, inputs.length)) : null;
   const readSerp = (keyword: string) => (serpApi ? serpApi.serp(keyword, locale) : provider.serp(keyword));
-  if (!serpApi) notes.push("SERPAPI_API_KEY is not set: results pages come from Apify, which does not return paid ads. Add a SerpApi key to see who bids on each keyword.");
   const serps: Serp[] = new Array(inputs.length);
   const concurrency = Math.max(1, opts.concurrency ?? 3);
   let next = 0;
@@ -327,7 +341,17 @@ export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptio
   log(`→ reading Google results for ${inputs.length} keywords${locale.country ? ` [${locale.country}${locale.language ? `/${locale.language}` : ""}]` : ""}, ${concurrency} at a time`);
   await Promise.all(Array.from({ length: Math.min(concurrency, inputs.length) }, worker));
   serps.splice(0, serps.length, ...serps.filter(Boolean));
-  if (!serps.some(s => s.ads.length)) notes.push("No paid ads appeared on any results page. Google rarely serves ads to scrapers, so this is not proof nobody bids. The Ads Transparency section below (advertisers pointing at each merchant's domain) is the more reliable view of who pays for these keywords.");
+  // Apify's Google scraper never returns ads; a dedicated sponsored-results Actor does (per-ad price).
+  if (!serpApi && serps.length && opts.paidAds !== false) {
+    log(`→ reading sponsored results for ${serps.length} keywords`);
+    try {
+      const ads = await provider.paidAds(serps.map(s => s.keyword));
+      for (const s of serps) s.ads = ads.get(s.keyword) ?? [];
+    } catch (err) {
+      notes.push(`Could not read sponsored results: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+  if (!serps.some(s => s.ads.length)) notes.push("No paid ads appeared on any results page. Ads vary by moment and device, so this is not proof nobody bids; run again at another time. The Ads Transparency section is the other view of who pays.");
 
   const rivals = buildRivals(serps, inputs);
   const merchantAds = await collectMerchantAds(provider, rivals, opts.merchantAds ?? 12, log);

@@ -109,7 +109,8 @@ describe("gulf affiliate network tags", () => {
 describe("analyzeKeywords (network mocked)", () => {
   it("reads results pages, ranks rivals and renders a report", async () => {
     process.env.APIFY_TOKEN = "t";
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(serpItems), { status: 201 })));
+    const paidRows = [{ recordType: "ad", query: "noon coupon", advertiser: "Coupon Site", advertiserDomain: "couponsite.com", title: "كود خصم نون 25% موثق 2026", description: "وفر الآن. شحن مجاني", finalUrl: "https://www.couponsite.com/noon", position: "top", rankInBlock: 1 }];
+    vi.stubGlobal("fetch", vi.fn(async (url: any) => new Response(JSON.stringify(String(url).includes("khadinakbar") ? paidRows : serpItems), { status: 201 })));
     const { analyzeKeywords, renderKeywordReport } = await import("../src/keywords.js");
     const { report } = await analyzeKeywords([{ keyword: "noon coupon", offer: "noon" }], { top: 0, locale: { country: "SA", language: "ar" } });
     expect(report.rivals[0]!.domain).toBe("couponsite.com");
@@ -178,5 +179,38 @@ describe("spend ledger", () => {
     await new ApifyClient("t", 2).run("a/b", { q: Math.random() });
     expect(totals(readLedger()).apify!.units - (base.apify?.units ?? 0)).toBe(3);
     vi.unstubAllGlobals();
+  });
+});
+
+describe("paid ads actor", () => {
+  it("groups sponsored rows by keyword and keeps block and advertiser", async () => {
+    const { normalizePaidAds, ApifyProvider } = await import("../src/providers/apify-provider.js");
+    const rows = [
+      { recordType: "ad", query: "كود خصم نون", advertiser: "Coupon Co", advertiserDomain: "couponco.com", title: "كود خصم نون 25%", description: "موثق", finalUrl: "https://couponco.com/noon", position: "top", rankInBlock: 1 },
+      { recordType: "ad", query: "كود خصم نون", advertiser: "Other", advertiserDomain: "other.com", title: "t", description: "d", finalUrl: "", position: "bottom", rankInBlock: 2 },
+      { recordType: "advertiserSummary", query: "كود خصم نون" },
+    ];
+    const m = normalizePaidAds(rows);
+    expect(m.get("كود خصم نون")).toHaveLength(2);
+    expect(m.get("كود خصم نون")![0]).toMatchObject({ url: "https://couponco.com/noon", block: "top", position: 1, advertiser: "Coupon Co" });
+    expect(m.get("كود خصم نون")![1]).toMatchObject({ block: "bottom", position: 102 });
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(rows), { status: 201 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { ApifyClient } = await import("../src/providers/apify.js");
+    const got = await new ApifyProvider(new ApifyClient("t", 5), null, { country: "AE", language: "ar" }).paidAds(["كود خصم نون"]);
+    await expect(new ApifyProvider(new ApifyClient("t", 5), null, { country: "SA" }).paidAds(["x"])).rejects.toThrow(/does not support country SA/);
+    expect(got.get("كود خصم نون")).toHaveLength(2);
+    const body = JSON.parse(String((fetchMock.mock.calls[0] as any)[1].body));
+    expect(body).toMatchObject({ queries: ["كود خصم نون"], countryCode: "ae", languageCode: "ar" });
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("markets", () => {
+  it("parses one or several markets with optional per-market language", async () => {
+    const { parseMarkets } = await import("../src/keywords.js");
+    expect(parseMarkets("sa,ae", "ar")).toEqual([{ country: "SA", language: "ar" }, { country: "AE", language: "ar" }]);
+    expect(parseMarkets("SA:ar,AE:en", undefined)).toEqual([{ country: "SA", language: "ar" }, { country: "AE", language: "en" }]);
+    expect(parseMarkets(undefined, "AR")).toEqual([{ country: undefined, language: "ar" }]);
   });
 });
