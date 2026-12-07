@@ -86,6 +86,12 @@ describe("serpapi paid ads", () => {
     expect(adDestination({ link })).toBe("");
   });
 
+  it("shows the real site for organic results that come as Google redirects", async () => {
+    const { normalizeSerpApi } = await import("../src/providers/serpapi.js");
+    const s = normalizeSerpApi("k", { organic_results: [{ title: "t", link: "https://www.google.com.sa/goto?x=1", displayed_link: "https://www.coupon.example › noon" }] });
+    expect(s.organic[0]!.url).toBe("https://www.coupon.example");
+  });
+
   it("asks the ads engine from a city and reads the ads", async () => {
     const { SerpApiClient } = await import("../src/providers/serpapi.js");
     vi.stubGlobal("fetch", vi.fn(async (url: any) => {

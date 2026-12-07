@@ -89,7 +89,8 @@ export function normalizeSerpApi(keyword: string, json: any): Serp {
     }))
     .filter(a => a.url || a.displayedUrl);
   const organic: SerpOrganic[] = ((json?.organic_results ?? []) as any[])
-    .filter(o => o?.link)
+    .map(o => ({ ...o, link: adDestination(o) }))
+    .filter(o => o.link)
     .map((o, i) => ({ title: String(o.title ?? ""), url: String(o.link), description: String(o.snippet ?? ""), position: Number(o.position ?? i + 1) }));
   return { keyword, ads, organic };
 }

@@ -321,8 +321,9 @@ export function merchantDomains(rivals: Rival[], max: number): string[] {
   if (max <= 0) return [];
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const r of rivals) {
-    if (r.role !== "merchant") continue;
+  // Shortest name first: "noon" is the merchant, "noonmisr" is someone borrowing its name.
+  const merchants = rivals.filter(r => r.role === "merchant").sort((a, b) => labelOf(a.domain).length - labelOf(b.domain).length);
+  for (const r of merchants) {
     const label = norm(labelOf(r.domain));
     if (seen.has(label)) continue;
     seen.add(label);
