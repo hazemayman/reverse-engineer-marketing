@@ -57,12 +57,32 @@ export class SerpApiClient {
   }
 }
 
+const isGoogleRedirect = (u: string) => /^https?:\/\/(www\.)?(google\.[a-z.]+|googleadservices\.com)\//i.test(u);
+
+/**
+ * Where an ad leads. SerpApi's links are often Google click redirects, which would make
+ * every advertiser look like google.com. The address is read from the response only:
+ * requesting a redirect would register a paid click against the advertiser.
+ */
+export function adDestination(a: any): string {
+  const link = String(a?.link ?? "");
+  if (link && !isGoogleRedirect(link)) return link;
+  try {
+    const adurl = new URL(String(a?.tracking_link ?? "")).searchParams.get("adurl");
+    if (adurl && /^https?:\/\//i.test(adurl) && !isGoogleRedirect(adurl)) return adurl;
+  } catch {
+    // no tracking link: fall back to the address shown on the ad
+  }
+  const shown = String(a?.displayed_link ?? "").split(/[\s›]/)[0] ?? "";
+  return shown ? (/^https?:\/\//i.test(shown) ? shown : `https://${shown}`) : "";
+}
+
 /** SerpApi google response → ads (top and bottom blocks) + organic for one keyword. */
 export function normalizeSerpApi(keyword: string, json: any): Serp {
   const ads: SerpAd[] = ((json?.ads ?? []) as any[])
     .map((a, i) => ({
       title: String(a?.title ?? ""),
-      url: String(a?.link ?? a?.tracking_link ?? ""),
+      url: adDestination(a),
       displayedUrl: a?.displayed_link ? String(a.displayed_link) : undefined,
       description: String(a?.description ?? a?.snippet ?? ""),
       position: Number(a?.position ?? i + 1),

@@ -77,6 +77,15 @@ describe("creative viewer", () => {
 });
 
 describe("serpapi paid ads", () => {
+  it("never reports a Google redirect as the advertiser", async () => {
+    const { adDestination } = await import("../src/providers/serpapi.js");
+    const link = "https://www.google.com/goto?gsessionid=x";
+    expect(adDestination({ link, tracking_link: "https://www.google.com/aclk?adurl=https%3A%2F%2Fwww.shop.example%2Fm" })).toBe("https://www.shop.example/m");
+    expect(adDestination({ link, tracking_link: "https://www.google.com/aclk?adurl=&ai=1", displayed_link: "https://www.shop.example › auto" })).toBe("https://www.shop.example");
+    expect(adDestination({ link: "https://direct.example/a" })).toBe("https://direct.example/a");
+    expect(adDestination({ link })).toBe("");
+  });
+
   it("asks the ads engine from a city and reads the ads", async () => {
     const { SerpApiClient } = await import("../src/providers/serpapi.js");
     vi.stubGlobal("fetch", vi.fn(async (url: any) => {

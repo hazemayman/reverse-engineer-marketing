@@ -152,7 +152,7 @@ describe("serpapi", () => {
     const url = String((fetchMock.mock.calls[0] as unknown[])[0]);
     expect(url).toContain("gl=sa");
     expect(url).toContain("google_domain=google.com.sa");
-    expect(url).toContain("location=Saudi+Arabia");
+    expect(url).toContain("location=Riyadh");
     vi.unstubAllGlobals();
   });
   it("never echoes the key in an error", async () => {
