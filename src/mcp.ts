@@ -34,17 +34,38 @@ export function createServer(): McpServer {
         language: z.string().min(2).max(5).optional().describe("Result language (ar, en…)"),
         top: z.number().int().min(0).max(10).optional().describe("Rivals to tear down (default 5, 0 = results pages only)"),
         meta_ads: z.number().int().min(0).max(30).optional().describe("Also read this many live Meta (Facebook/Instagram) ads for the first keyword of each offer: formats, hooks, video/image links, landing pages, running days. Billed per ad (about 0.006 USD). Default 0 = off."),
-        creatives: z.number().int().min(0).max(30).optional().describe("With meta_ads: how many ad preview images Claude labels (creative style, AI signs, hook). Needs ANTHROPIC_API_KEY. Default 12."),
+        tiktok_ads: z.number().int().min(0).max(30).optional().describe("Also read this many TikTok Top Ads for the first (Arabic in an Arabic market) keyword of each offer. Billed per ad (about 0.0023 USD). Default 0 = off."),
+        creatives: z.number().int().min(0).max(30).optional().describe("Only with ANTHROPIC_API_KEY on the server: images labelled inside the report. Without a key, call view_ad_creatives afterwards and label them yourself."),
       },
     },
-    async ({ keywords, offers, country, language, top, meta_ads, creatives }) => {
+    async ({ keywords, offers, country, language, top, meta_ads, tiktok_ads, creatives }) => {
       const { analyzeKeywords, renderKeywordReport } = await import("./keywords.js");
       const { report, bundles } = await analyzeKeywords(
         keywords.map((keyword, i) => ({ keyword, offer: offers?.[i] })),
-        { locale: { country: country?.toUpperCase(), language: language?.toLowerCase() }, top, meta: meta_ads, creatives },
+        { locale: { country: country?.toUpperCase(), language: language?.toLowerCase() }, top, meta: meta_ads, tiktok: tiktok_ads, creatives },
       );
       for (const bundle of bundles.values()) await saveRun(bundle);
+      const { saveLatestReport } = await import("./creatives.js");
+      await saveLatestReport(report);
       return text(`${renderKeywordReport(report)}\n\nRival teardowns were saved as runs (run ids are the domains' latest runs); call get_evidence with a run_id for details.`);
+    },
+  );
+
+  server.registerTool(
+    "view_ad_creatives",
+    {
+      title: "Look at the ad images from a keyword report",
+      description:
+        "Returns the preview images of the Meta and TikTok ads in a keyword report (the latest one, or report_path) with their captions, so YOU can label each creative: real person, talking-head avatar, studio shot, screenshot, visible AI signs, hook. Uses your own model; no API key needed. Free (no scraping). Preview links expire after some days.",
+      inputSchema: {
+        report_path: z.string().optional().describe("Path to a keywords.json (default: the latest keyword report)"),
+        limit: z.number().int().min(1).max(12).optional().describe("Images per call (default 6)"),
+        offset: z.number().int().min(0).optional().describe("Skip this many ads, to page through them"),
+      },
+    },
+    async ({ report_path, limit, offset }) => {
+      const { creativeBlocks, loadReport } = await import("./creatives.js");
+      return { content: await creativeBlocks(await loadReport(report_path), limit ?? 6, offset ?? 0) };
     },
   );
 

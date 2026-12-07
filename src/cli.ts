@@ -46,6 +46,7 @@ Options
   --merchant-ads <n>        keywords: merchant domains looked up in Google Ads Transparency (default 12, 0 = skip)
   --meta <n>                keywords: also read <n> live Meta (Facebook/Instagram) ads per offer's first keyword
                             (about 0.006 USD per ad; videos, images, hooks, landing pages, running days)
+  --tiktok <n>              keywords: also read <n> TikTok Top Ads per offer keyword (about 0.0023 USD per ad)
   --meta-keywords <n>       keywords: how many offers get the Meta search (default 12)
   --creatives <n>           keywords: ads whose preview image Claude labels (style, AI signs; needs ANTHROPIC_API_KEY, default 12, 0 = off)
   --client <list>           setup: claude_code,codex (default: all detected)
@@ -144,12 +145,14 @@ async function keywords(args: Args): Promise<number> {
       top: args.top !== undefined ? Number(args.top) : undefined,
       merchantAds: args["merchant-ads"] !== undefined ? Number(args["merchant-ads"]) : undefined,
       meta: args.meta !== undefined ? Number(args.meta) : undefined,
+      tiktok: args.tiktok !== undefined ? Number(args.tiktok) : undefined,
       metaKeywords: args["meta-keywords"] !== undefined ? Number(args["meta-keywords"]) : undefined,
       creatives: args.creatives !== undefined ? Number(args.creatives) : undefined,
       maxCredits: args["max-credits"] ? Number(args["max-credits"]) : undefined,
       log,
     });
     results.push({ market, report });
+    await (await import("./creatives.js")).saveLatestReport(report);
     if (args.json) continue;
     const root = base ?? resolve(join("rem-reports", `keywords-${report.generatedAt.slice(0, 10)}`));
     const dir = markets.length > 1 ? join(root, market) : root;

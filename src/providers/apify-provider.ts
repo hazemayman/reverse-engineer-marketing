@@ -11,6 +11,8 @@ export const ACTORS = {
   paidAds: process.env.REM_APIFY_PAID_ADS || "khadinakbar/google-ads-scraper",
   /** Meta Ad Library (pay per ad, about 0.006 USD). Works for Gulf countries, unlike the Google Actors. */
   metaAds: process.env.REM_APIFY_META_ADS || "apify/facebook-ads-scraper",
+  /** TikTok Creative Center "Top Ads" (pay per ad, about 0.0023 USD with details). */
+  tiktokAds: process.env.REM_APIFY_TIKTOK_ADS || "automly/tiktok-creative-center-scraper",
 };
 
 /** Countries the sponsored-results Actor accepts (its input enum). */
@@ -122,10 +124,21 @@ export class ApifyProvider implements DataProvider {
   }
 
   private async metaRun(url: string, limit: number, note: string): Promise<any[]> {
-    const items = await this.apify.run(ACTORS.metaAds, { startUrls: [{ url }], resultsLimit: limit }, { timeoutSecs: 200, limit });
     // The Actor is billed per ad it returns, so the ledger counts ads, not runs.
-    recordSpend("apify-meta", items.length, "ads", note);
+    const items = await this.apify.run(ACTORS.metaAds, { startUrls: [{ url }], resultsLimit: limit }, { timeoutSecs: 200, limit, onBilled: n => recordSpend("apify-meta", n, "ads", note) });
     return normalizeMetaAds(items);
+  }
+
+  /**
+   * TikTok's own "Top Ads" selection for a country and keyword. This is a curated set of
+   * well-performing ads, not everything an advertiser runs. Arabic keywords find far more
+   * in the Gulf than English ones.
+   */
+  async tiktokTopAds(keyword: string, limit = 10): Promise<TikTokAd[]> {
+    const country = (this.locale.country ?? process.env.REM_COUNTRY ?? "SA").toUpperCase();
+    const input = { dataType: "ads", countries: [country], keywords: [keyword], period: process.env.REM_TIKTOK_PERIOD ?? "180", sortBy: "for_you", includeDetails: true, maxItems: limit };
+    const items = await this.apify.run(ACTORS.tiktokAds, input, { timeoutSecs: 200, limit, onBilled: n => recordSpend("apify-tiktok", n, "ads", `keyword ${keyword}`) });
+    return normalizeTikTokAds(items);
   }
 
   /**
@@ -288,6 +301,54 @@ export function normalizeMetaAds(items: any[]): any[] {
         videos: ((s.videos ?? []) as any[]).map(v => ({ video_hd_url: v.videoHdUrl ?? undefined, video_sd_url: v.videoSdUrl ?? undefined, video_preview_image_url: v.videoPreviewImageUrl ?? undefined })),
         images: ((s.images ?? []) as any[]).map(i => ({ original_image_url: i.originalImageUrl ?? undefined, resized_image_url: i.resizedImageUrl ?? undefined })),
       },
+    });
+  }
+  return out;
+}
+
+export interface TikTokAd {
+  id: string;
+  brand?: string;
+  caption?: string;
+  industry?: string;
+  objective?: string;
+  likes?: number;
+  comments?: number;
+  shares?: number;
+  /** The "ctr" figure exactly as the Actor returns it; its scale is not documented. */
+  ctr?: number;
+  budget?: string;
+  durationSec?: number;
+  videoUrl?: string;
+  thumbUrl?: string;
+  landing?: string;
+}
+
+/** automly/tiktok-creative-center-scraper items → the fields the report uses. */
+export function normalizeTikTokAds(items: any[]): TikTokAd[] {
+  const seen = new Set<string>();
+  const out: TikTokAd[] = [];
+  const str = (v: unknown) => (typeof v === "string" && v.trim() && !/^not mention$/i.test(v.trim()) ? v.trim() : undefined);
+  const num = (v: unknown) => (typeof v === "number" ? v : undefined);
+  for (const a of items ?? []) {
+    const id = String(a?.id ?? "");
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      brand: str(a.brandName),
+      caption: str(a.title)?.slice(0, 400),
+      industry: str(a.industry),
+      objective: str(a.objective),
+      likes: num(a.likes),
+      comments: num(a.comments),
+      shares: num(a.shares),
+      ctr: num(a.ctr),
+      budget: str(a.budget),
+      durationSec: num(a.duration),
+      videoUrl: str(a.videoUrl),
+      thumbUrl: str(a.coverUrl),
+      landing: str(a.landingPage),
     });
   }
   return out;

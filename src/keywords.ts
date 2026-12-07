@@ -3,7 +3,7 @@
 // Built for coupon / offer affiliate arbitrage: bid on a merchant or coupon keyword,
 // send the click to a coupon or landing page, earn a commission per order.
 import { ApifyClient, apifyTokenFromEnv } from "./providers/apify.js";
-import { ApifyProvider, metaRunDays, type Serp } from "./providers/apify-provider.js";
+import { ApifyProvider, metaRunDays, type Serp, type TikTokAd } from "./providers/apify-provider.js";
 import { SerpApiClient, serpApiKeyFromEnv } from "./providers/serpapi.js";
 import { reverseEngineer, type EvidenceBundle } from "./index.js";
 import type { Locale } from "./providers/types.js";
@@ -30,6 +30,8 @@ export interface KeywordOptions {
   meta?: number;
   /** How many keywords get a Meta search. Default: the first keyword of each offer, at most 12. */
   metaKeywords?: number;
+  /** TikTok Top Ads read per keyword (billed per ad, about 0.0023 USD). 0 / unset = skip. */
+  tiktok?: number;
   /** Ads whose preview image Claude looks at to label the creative style. Default 12, 0 = skip. */
   creatives?: number;
   /** Results pages read in parallel. Default 3. */
@@ -123,6 +125,13 @@ export interface MetaAdView {
   creative?: CreativeRead;
 }
 
+export interface TikTokKeywordResult {
+  keyword: string;
+  offer?: string;
+  ads: (TikTokAd & { creative?: CreativeRead })[];
+  error?: string;
+}
+
 export interface MetaKeywordResult {
   keyword: string;
   offer?: string;
@@ -159,6 +168,9 @@ export interface KeywordReport {
   metaAds: MetaKeywordResult[];
   metaAdvertisers: MetaAdvertiser[];
   metaCopyPatterns: { tag: string; ads: number; share: number }[];
+  /** TikTok Top Ads found per keyword (only when asked for). */
+  tiktokAds: TikTokKeywordResult[];
+  tiktokCopyPatterns: { tag: string; ads: number; share: number }[];
   /** Creative styles Claude read from ad preview images, with how many ads had each. */
   creativeStyles: { style: string; ads: number; share: number }[];
   notes: string[];
@@ -359,6 +371,7 @@ export function groupAdvertisers(domain: string, ads: any[]): MerchantAds {
 }
 
 const META_USD_PER_AD = 0.0058;
+const TIKTOK_USD_PER_AD = 0.0023;
 
 /** Scrape Creators-shaped Meta ad → the compact view the report uses. */
 export function metaAdView(a: any): MetaAdView {
@@ -413,17 +426,40 @@ export function groupMetaAdvertisers(results: MetaKeywordResult[]): MetaAdvertis
   return out.sort((a, b) => b.longestDays - a.longestDays || b.ads - a.ads);
 }
 
-/** One Meta Ad Library search per chosen keyword, capped by what the Apify account can still pay for. */
-async function collectMetaAds(provider: ApifyProvider, inputs: KeywordInput[], perKeyword: number, maxKeywords: number | undefined, remainingUsd: number | undefined, log: (m: string) => void): Promise<MetaKeywordResult[]> {
-  // The first keyword of each offer (a merchant's name keyword is the one affiliates bid on first).
-  const chosen: KeywordInput[] = [];
-  const seen = new Set<string>();
+/**
+ * One keyword per offer for the paid social searches. In an Arabic market the first Arabic
+ * keyword is preferred: English ones return little or nothing on TikTok in the Gulf.
+ */
+export function chooseOfferKeywords(inputs: KeywordInput[], language?: string): KeywordInput[] {
+  const byOffer = new Map<string, KeywordInput[]>();
   for (const k of inputs) {
     const key = (k.offer ?? k.keyword).toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    chosen.push(k);
+    byOffer.set(key, [...(byOffer.get(key) ?? []), k]);
   }
+  const arabic = /[\u0600-\u06FF]/;
+  return [...byOffer.values()].map(ks => (language?.toLowerCase() === "ar" ? ks.find(k => arabic.test(k.keyword)) : undefined) ?? ks[0]!);
+}
+
+/** TikTok Top Ads for the chosen keywords, capped by what the Apify account can still pay for. */
+async function collectTikTokAds(provider: ApifyProvider, chosen: KeywordInput[], perKeyword: number, maxKeywords: number, remainingUsd: number | undefined, log: (m: string) => void): Promise<TikTokKeywordResult[]> {
+  let n = Math.min(chosen.length, maxKeywords);
+  const each = perKeyword * TIKTOK_USD_PER_AD;
+  if (remainingUsd != null) n = Math.min(n, Math.max(0, Math.floor((remainingUsd - 0.5) / each)));
+  if (n < chosen.length) log(`→ TikTok: ${n} of ${chosen.length} keywords (about ${each.toFixed(3)} USD each)`);
+  const out: TikTokKeywordResult[] = [];
+  for (const [i, k] of chosen.slice(0, n).entries()) {
+    log(`→ TikTok top ads ${i + 1}/${n}: ${k.keyword}`);
+    try {
+      out.push({ keyword: k.keyword, offer: k.offer, ads: await provider.tiktokTopAds(k.keyword, perKeyword) });
+    } catch (err) {
+      out.push({ keyword: k.keyword, offer: k.offer, ads: [], error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return out;
+}
+
+/** One Meta Ad Library search per chosen keyword, capped by what the Apify account can still pay for. */
+async function collectMetaAds(provider: ApifyProvider, chosen: KeywordInput[], perKeyword: number, maxKeywords: number | undefined, remainingUsd: number | undefined, log: (m: string) => void): Promise<MetaKeywordResult[]> {
   let n = Math.min(chosen.length, maxKeywords ?? 12);
   const each = perKeyword * META_USD_PER_AD;
   if (remainingUsd != null) n = Math.min(n, Math.max(0, Math.floor((remainingUsd - 0.5) / each)));
@@ -455,7 +491,7 @@ export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptio
   if (!inputs.length) throw new Error("No keywords given.");
   const locale: Locale = { country: opts.locale?.country ?? process.env.REM_COUNTRY, language: opts.locale?.language ?? process.env.REM_LANGUAGE };
   // One Apify run per keyword unless told otherwise; the budget always covers the whole list.
-  const provider = new ApifyProvider(new ApifyClient(token, Math.max(opts.maxSerpRuns ?? 30, inputs.length) + Math.ceil(inputs.length / 10) + (opts.merchantAds ?? 12) + (opts.top ?? 5) + (opts.meta ? Math.min(opts.metaKeywords ?? 12, inputs.length) : 0) + 5), null, locale);
+  const provider = new ApifyProvider(new ApifyClient(token, Math.max(opts.maxSerpRuns ?? 30, inputs.length) + Math.ceil(inputs.length / 10) + (opts.merchantAds ?? 12) + (opts.top ?? 5) + ((opts.meta ? 1 : 0) + (opts.tiktok ? 1 : 0)) * Math.min(opts.metaKeywords ?? 12, inputs.length) + 5), null, locale);
 
   const notes: string[] = [];
   // SerpApi shows the paid ads on the page; Apify's Google scraper never does. Prefer it when a key exists.
@@ -499,25 +535,31 @@ export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptio
   const merchantAds = await collectMerchantAds(provider, rivals, opts.merchantAds ?? 12, log);
   const merchantCopyPatterns = tallyTags(merchantAds.flatMap(m => m.others.flatMap(o => o.sample)).filter(a => a.headline || a.description).map(a => tagList(tagCopy(`${a.headline ?? ""} ${a.description ?? ""}`))));
   let metaAds: MetaKeywordResult[] = [];
+  let tiktokAds: TikTokKeywordResult[] = [];
   let creativeStyles: KeywordReport["creativeStyles"] = [];
+  const chosen = chooseOfferKeywords(inputs, locale.language);
+  let left = before.apify ? before.apify.limitUsd - before.apify.usedUsd : undefined;
   if (opts.meta && opts.meta > 0) {
-    const left = before.apify ? before.apify.limitUsd - before.apify.usedUsd : undefined;
-    metaAds = await collectMetaAds(provider, inputs, opts.meta, opts.metaKeywords, left, log);
-    const wanted = opts.creatives ?? 12;
-    if (wanted > 0) {
-      if (!visionKeyFromEnv()) notes.push("Creative style check skipped: set ANTHROPIC_API_KEY to let Claude look at the ad preview images.");
-      else {
-        const pool = [...new Map(metaAds.flatMap(r => r.ads).filter(a => a.thumbUrl).map(a => [a.id, a])).values()].sort((x, y) => y.runningDays - x.runningDays).slice(0, wanted);
-        log(`→ looking at ${pool.length} ad preview images`);
-        const reads = await readCreatives(pool.map(a => ({ id: a.id, imageUrl: a.thumbUrl! })), { log });
-        const byId = new Map(reads.map(r => [r.id, r]));
-        for (const r of metaAds) for (const a of r.ads) a.creative = byId.get(a.id);
-        const counts = new Map<string, number>();
-        for (const r of reads) counts.set(r.style, (counts.get(r.style) ?? 0) + 1);
-        creativeStyles = [...counts].map(([style, ads]) => ({ style, ads, share: ads / reads.length })).sort((a, b) => b.ads - a.ads);
-      }
+    metaAds = await collectMetaAds(provider, chosen, opts.meta, opts.metaKeywords, left, log);
+    if (left != null) left -= metaAds.reduce((n, r) => n + r.ads.length, 0) * META_USD_PER_AD;
+  }
+  if (opts.tiktok && opts.tiktok > 0) tiktokAds = await collectTikTokAds(provider, chosen, opts.tiktok, opts.metaKeywords ?? 12, left, log);
+  const wanted = opts.creatives ?? 12;
+  const pictured = [...metaAds.flatMap(r => r.ads), ...tiktokAds.flatMap(r => r.ads)].filter(a => a.thumbUrl);
+  if (wanted > 0 && pictured.length) {
+    if (!visionKeyFromEnv()) notes.push("Creative styles not labelled here: ask Claude through the REM MCP tool view_ad_creatives (uses your Claude plan), or set ANTHROPIC_API_KEY.");
+    else {
+      const pool = [...new Map(pictured.map(a => [a.id, a])).values()].slice(0, wanted);
+      log(`→ looking at ${pool.length} ad preview images`);
+      const reads = await readCreatives(pool.map(a => ({ id: a.id, imageUrl: a.thumbUrl! })), { log });
+      const byId = new Map(reads.map(r => [r.id, r]));
+      for (const a of pictured) a.creative = byId.get(a.id);
+      const counts = new Map<string, number>();
+      for (const r of reads) counts.set(r.style, (counts.get(r.style) ?? 0) + 1);
+      creativeStyles = [...counts].map(([style, ads]) => ({ style, ads, share: ads / reads.length })).sort((a, b) => b.ads - a.ads);
     }
   }
+  const tiktokCopyPatterns = tallyTags(tiktokAds.flatMap(r => r.ads).filter(a => a.caption).map(a => tagList(tagCopy(a.caption!))));
   const metaAdvertisers = groupMetaAdvertisers(metaAds);
   const metaCopyPatterns = tallyTags(metaAds.flatMap(r => r.ads).filter(a => a.body || a.headline).map(a => tagList(tagCopy(`${a.headline ?? ""} ${a.body ?? ""}`))));
   const bundles = new Map<string, EvidenceBundle>();
@@ -541,7 +583,7 @@ export async function analyzeKeywords(inputs: KeywordInput[], opts: KeywordOptio
     .slice(0, 10);
 
   const spend = { totals: totals(readLedger(), startedAt), before, after: await readBalances() };
-  return { report: { generatedAt: new Date().toISOString(), locale, keywords: serps, rivals, copyPatterns: copyPatterns(rivals), merchantAds, merchantCopyPatterns, longestRunning, metaAds, metaAdvertisers, metaCopyPatterns, creativeStyles, notes, spend }, bundles };
+  return { report: { generatedAt: new Date().toISOString(), locale, keywords: serps, rivals, copyPatterns: copyPatterns(rivals), merchantAds, merchantCopyPatterns, longestRunning, metaAds, metaAdvertisers, metaCopyPatterns, tiktokAds, tiktokCopyPatterns, creativeStyles, notes, spend }, bundles };
 }
 
 export function renderKeywordReport(r: KeywordReport): string {
@@ -594,6 +636,19 @@ export function renderKeywordReport(r: KeywordReport): string {
       for (const a of [...k.ads].sort((x, y) => y.runningDays - x.runningDays).slice(0, 6)) {
         const c = a.creative ? ` · creative: ${describeCreative(a.creative)}` : "";
         L.push(`- **${a.pageName}** · ${a.runningDays}d${a.active ? " live" : " ended"} · ${(a.format ?? "?").toLowerCase()}${a.aiLabel ? " · Meta AI label" : ""}${a.cta ? ` · CTA ${a.cta}` : ""}${c}`, `  - hook: ${(a.body ?? a.headline ?? "-").replace(/\s+/g, " ").slice(0, 200)}`, `  - lands on: ${(a.landing ?? "-").slice(0, 140)}`, `  - media: ${a.videoUrl ? "video" : a.thumbUrl ? "image" : "none"} (direct links are in keywords.json) · [open in Ad Library](${a.url})`);
+      }
+    }
+    L.push("");
+  }
+
+  if (r.tiktokAds.length) {
+    L.push("", "## TikTok Top Ads on these keywords", "", "TikTok's own selection of well-performing ads (Creative Center), not every ad an advertiser runs, and the keyword match is loose. It shows no start date, spend or conversions. The CTR figure is shown as returned; its scale is not documented.");
+    if (r.tiktokCopyPatterns.length) L.push("", "What the captions promise:", "", ...r.tiktokCopyPatterns.map(p => `- ${p.tag}: ${p.ads} ads (${Math.round(p.share * 100)}%)`));
+    for (const k of r.tiktokAds) {
+      L.push("", `### "${k.keyword}"`, k.error ? `Not read: ${k.error}` : `${k.ads.length} ads`);
+      for (const a of k.ads.slice(0, 8)) {
+        const facts = [a.brand, a.industry, a.objective, a.likes != null ? `${a.likes} likes` : "", a.ctr != null ? `CTR ${a.ctr}` : "", a.budget ? `budget ${a.budget}` : "", a.durationSec ? `${Math.round(a.durationSec)}s video` : ""].filter(Boolean).join(" · ");
+        L.push(`- ${facts}${a.creative ? ` · creative: ${describeCreative(a.creative)}` : ""}`, `  - hook: ${(a.caption ?? "-").replace(/\s+/g, " ").slice(0, 200)}`, `  - lands on: ${(a.landing ?? "-").slice(0, 140)}`);
       }
     }
     L.push("");

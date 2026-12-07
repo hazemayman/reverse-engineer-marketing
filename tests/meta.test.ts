@@ -102,7 +102,10 @@ describe("meta ad library mapping", () => {
 describe("meta endpoints on the provider", () => {
   const mk = (rows: any[], enabled = true) => {
     const apify = new ApifyClient("t", 5);
-    const run = vi.spyOn(apify, "run").mockResolvedValue(rows as any);
+    const run = vi.spyOn(apify, "run").mockImplementation((async (_a: string, _i: unknown, o?: { onBilled?: (n: number) => void }) => {
+      o?.onBilled?.(rows.length);
+      return rows;
+    }) as any);
     const p = new ApifyProvider(apify, null, { country: "SA" });
     p.metaEnabled = enabled;
     return { p, run };

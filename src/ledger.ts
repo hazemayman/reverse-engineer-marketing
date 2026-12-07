@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export type Service = "apify" | "apify-meta" | "serper" | "serpapi" | "scrapecreators" | "anthropic";
+export type Service = "apify" | "apify-meta" | "apify-tiktok" | "serper" | "serpapi" | "scrapecreators" | "anthropic";
 export type Unit = "runs" | "credits" | "searches" | "ads" | "tokens";
 
 export interface SpendEntry {

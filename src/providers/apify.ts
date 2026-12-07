@@ -19,7 +19,7 @@ export class ApifyClient {
     return this.runs + n <= this.maxRuns;
   }
 
-  async run<T = any>(actor: string, input: Record<string, unknown>, opts: { timeoutSecs?: number; limit?: number } = {}): Promise<T[]> {
+  async run<T = any>(actor: string, input: Record<string, unknown>, opts: { timeoutSecs?: number; limit?: number; onBilled?: (items: number) => void } = {}): Promise<T[]> {
     const id = actor.replace("/", "~");
     const timeout = opts.timeoutSecs ?? 120;
     const qs = new URLSearchParams({ format: "json", clean: "true", timeout: String(timeout) });
@@ -38,7 +38,10 @@ export class ApifyClient {
       });
       const json = (await res.json().catch(() => null)) as any;
       if (!res.ok) throw new Error(`apify ${actor}: ${json?.error?.message ?? `HTTP ${res.status}`}`);
-      return (Array.isArray(json) ? json : []) as T[];
+      const items = (Array.isArray(json) ? json : []) as T[];
+      // Only a real run reaches this line: cached answers cost nothing and are not counted.
+      opts.onBilled?.(items.length);
+      return items;
     });
   }
 }

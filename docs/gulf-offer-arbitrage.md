@@ -49,7 +49,9 @@ markdown; ask it to turn the findings into ad copy and landing-page briefs for y
 | Network / tracker behind the rival's pages | local HTML scan | built; network patterns are name-based and unverified |
 | Live Meta (Facebook / Instagram) ads on a keyword: video and image links, hook text, CTA, landing page, days running, Meta's "made with AI" label | Apify `apify/facebook-ads-scraper` (Ad Library), `--meta <n>` | built and run live for Saudi Arabia; about 0.006 USD per ad |
 | Creative style per ad (real person, talking-head avatar, studio shot, screenshot...) and visible AI signs | Claude vision on one preview image per ad, `--creatives <n>` | built, unit tested; needs `ANTHROPIC_API_KEY` (not run live yet); it is a guess from one frame |
-| TikTok, LinkedIn ads, social, Reddit, founders | ScrapeCreators endpoints in REM | **not mapped to Apify yet**: reported as "not checked" with a manual link |
+| TikTok Top Ads for a keyword and country: caption, video and cover links, landing page, likes, objective | Apify `automly/tiktok-creative-center-scraper`, `--tiktok <n>` | built and run live for Saudi Arabia; about 0.0023 USD per ad |
+| Creative labels from your own Claude plan (no API key) | MCP tool `view_ad_creatives` | built and run live |
+| LinkedIn ads, social, Reddit, founders | ScrapeCreators endpoints in REM | **not mapped to Apify yet**: reported as "not checked" with a manual link |
 
 Google shows ads inconsistently to scrapers. An empty ad slot is not proof nobody bids.
 Run the same keyword at different times before drawing conclusions.
@@ -67,6 +69,22 @@ What can and cannot be known about how an ad was made:
 - **Fact**: Meta's own "made with AI" label (`containsDigitalCreatedMedia`) is shown per ad. Only ads whose advertiser disclosed or Meta detected AI carry it, so an empty label proves nothing.
 - **Guess, labelled as one**: with `ANTHROPIC_API_KEY` set, Claude looks at one preview frame per ad (Anthropic fetches the image URL, nothing is downloaded here) and labels the style (real person, talking-head avatar, studio product, lifestyle, screenshot, carousel card) plus visible AI signs, each with a confidence. It cannot name the tool (HeyGen, Higgsfield...) and does not try; a frame has no motion or sound. Model: `REM_VISION_MODEL` (default `claude-haiku-5-5`). Tokens are recorded in the credits ledger.
 - Meta search is fuzzy: an Arabic coupon keyword also returns loosely related ads. Read the advertiser table, not just the count.
+
+## TikTok ads
+
+`--tiktok 8` reads TikTok's "Top Ads" (Creative Center) for one keyword per offer. In an Arabic market the offer's first Arabic keyword is used: in a live Saudi test the English "noon" returned nothing and Arabic returned coupon-page competitors. It is a selection of well-performing ads, not everything an advertiser runs, with no start date; the keyword match is loose; the CTR figure is shown as returned (scale undocumented). Period: `REM_TIKTOK_PERIOD` (7, 30 or 180 days, default 180).
+
+## Creative labels on your Claude plan
+
+Register the server once, then ask Claude Code in plain words ("run the keyword report for Namshi in SA with 10 Meta and 10 TikTok ads, then look at the creatives and brief me"):
+
+```powershell
+claude mcp add --scope user rem -- node --env-file="<fork>\.env" "<fork>\dist\cli.js" mcp
+```
+
+`view_ad_creatives` fetches the preview images (only from Meta's and TikTok's image hosts) and hands them to your Claude with the captions; the labelling runs on your plan and counts against its limits. It reads the latest keyword report, or the `report_path` you give. Preview links expire after some days. It costs nothing at Apify.
+
+Do not copy a rival's claim just because the ad performs: some Gulf coupon ads promise prices ("pay 1 SAR") that their own screenshot does not support, which risks ad rejection and breaching the merchant's affiliate terms.
 
 ## Recipe from your own ad sets
 
