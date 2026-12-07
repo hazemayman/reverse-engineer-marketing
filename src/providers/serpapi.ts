@@ -5,9 +5,22 @@ import type { Locale } from "./types.js";
 
 // SerpApi (serpapi.com) returns the live Google page including the paid ads, which
 // Apify's Google scraper does not. Used by keyword mode when SERPAPI_API_KEY is set.
+// The `google_ads` engine is used: in tests it returned ads where `google` returned none.
 
 const GOOGLE_DOMAIN: Record<string, string> = { SA: "google.com.sa", AE: "google.ae", EG: "google.com.eg", KW: "google.com.kw", QA: "google.com.qa", BH: "google.com.bh", OM: "google.com.om", JO: "google.jo", TR: "google.com.tr" };
-const LOCATION: Record<string, string> = { SA: "Saudi Arabia", AE: "United Arab Emirates", EG: "Egypt", KW: "Kuwait", QA: "Qatar", BH: "Bahrain", OM: "Oman", JO: "Jordan", TR: "Turkey" };
+// A city, not the country: SerpApi places a country-wide search at the geographic centre
+// (desert in Saudi Arabia), where few ads are served. REM_SERP_LOCATION overrides it.
+const LOCATION: Record<string, string> = {
+  SA: "Riyadh, Riyadh Province, Saudi Arabia",
+  AE: "Dubai, Dubai, United Arab Emirates",
+  EG: "Cairo, Cairo Governorate, Egypt",
+  KW: "Kuwait",
+  QA: "Qatar",
+  BH: "Bahrain",
+  OM: "Oman",
+  JO: "Jordan",
+  TR: "Istanbul, Istanbul, Turkey",
+};
 
 export class SerpApiClient {
   calls = 0;
@@ -22,11 +35,13 @@ export class SerpApiClient {
 
   async serp(keyword: string, locale: Locale = {}): Promise<Serp> {
     const cc = locale.country?.toUpperCase();
-    const params: Record<string, string> = { engine: "google", q: keyword, num: "10" };
+    const params: Record<string, string> = { engine: "google_ads", q: keyword };
+    if (process.env.REM_SERP_DEVICE) params.device = process.env.REM_SERP_DEVICE;
     if (cc) {
       params.gl = cc.toLowerCase();
       if (GOOGLE_DOMAIN[cc]) params.google_domain = GOOGLE_DOMAIN[cc]!;
-      if (LOCATION[cc]) params.location = LOCATION[cc]!;
+      const location = process.env.REM_SERP_LOCATION || LOCATION[cc];
+      if (location) params.location = location;
     }
     if (locale.language) params.hl = locale.language.toLowerCase();
     // The key is not part of the cache key, and a failed request never echoes the URL.

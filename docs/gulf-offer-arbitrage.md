@@ -70,6 +70,12 @@ What can and cannot be known about how an ad was made:
 - **Guess, labelled as one**: with `ANTHROPIC_API_KEY` set, Claude looks at one preview frame per ad (Anthropic fetches the image URL, nothing is downloaded here) and labels the style (real person, talking-head avatar, studio product, lifestyle, screenshot, carousel card) plus visible AI signs, each with a confidence. It cannot name the tool (HeyGen, Higgsfield...) and does not try; a frame has no motion or sound. Model: `REM_VISION_MODEL` (default `claude-haiku-5-5`). Tokens are recorded in the credits ledger.
 - Meta search is fuzzy: an Arabic coupon keyword also returns loosely related ads. Read the advertiser table, not just the count.
 
+## Paid ads on the Google results page (SerpApi)
+
+With `SERPAPI_API_KEY` set, results pages come from SerpApi's `google_ads` engine, placed in a city (Riyadh, Dubai, Cairo; `REM_SERP_LOCATION` to change, `REM_SERP_DEVICE=mobile` for phone results). One search per keyword and market.
+
+Status, tested 2026-12-07: a US control search returned 6 ads, but **no Saudi or UAE keyword tried returned any ad**. SerpApi has an [open bug about missing Saudi ads](https://github.com/serpapi/public-roadmap/issues/4479). An empty result is therefore not evidence that nobody bids. Check a keyword in your own browser from the Gulf, or use Google Ads' Auction Insights for your own keywords.
+
 ## TikTok ads
 
 `--tiktok 8` reads TikTok's "Top Ads" (Creative Center) for one keyword per offer. In an Arabic market the offer's first Arabic keyword is used: in a live Saudi test the English "noon" returned nothing and Arabic returned coupon-page competitors. It is a selection of well-performing ads, not everything an advertiser runs, with no start date; the keyword match is loose; the CTR figure is shown as returned (scale undocumented). Period: `REM_TIKTOK_PERIOD` (7, 30 or 180 days, default 180).

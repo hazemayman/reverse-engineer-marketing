@@ -75,3 +75,17 @@ describe("creative viewer", () => {
     await expect(loadReport("C:/secrets/.env")).rejects.toThrow(/keywords\.json/);
   });
 });
+
+describe("serpapi paid ads", () => {
+  it("asks the ads engine from a city and reads the ads", async () => {
+    const { SerpApiClient } = await import("../src/providers/serpapi.js");
+    vi.stubGlobal("fetch", vi.fn(async (url: any) => {
+      const q = new URL(String(url)).searchParams;
+      expect(q.get("engine")).toBe("google_ads");
+      expect(q.get("location")).toBe("Riyadh, Riyadh Province, Saudi Arabia");
+      return new Response(JSON.stringify({ ads: [{ position: 1, title: "Ad", link: "https://a.example", description: "d" }], organic_results: [] }), { status: 200 });
+    }));
+    const serp = await new SerpApiClient("k", 1).serp("كود", { country: "SA", language: "ar" });
+    expect(serp.ads).toEqual([expect.objectContaining({ title: "Ad", url: "https://a.example", position: 1 })]);
+  });
+});
